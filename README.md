@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/icon.svg" width="128" height="128" alt="SaveBridge icon"></p>
+
 # SaveBridge
 
 Keeps the latest save on both your Nintendo Switch and your PC emulator, over the local network and
@@ -20,7 +22,7 @@ other. Transfers are encrypted, and only paired devices are accepted.
 | Restoring a save without losing the old one | Done, with automated tests |
 | Pairing, encryption and sync decisions | Done, tested against a simulated console |
 | Access to saves on a real console | Tried with a [test program](docs/SWITCH-PROBE.md); not part of the app yet |
-| PC app and Fritchii support | Not started; [interface designed](docs/superpowers/specs) |
+| PC app and Fritchii support | Not started |
 | Switch app and background module | Not started |
 
 ## Code

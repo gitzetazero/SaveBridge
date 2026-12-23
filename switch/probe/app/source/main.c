@@ -1,4 +1,4 @@
-// Disposable probe. See docs/superpowers/plans/2026-12-23-prueba-en-consola.md.
+// Disposable probe. See docs/SWITCH-PROBE.md.
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <unistd.h>

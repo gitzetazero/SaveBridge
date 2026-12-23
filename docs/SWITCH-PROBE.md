@@ -1,7 +1,6 @@
 # Prueba en la Switch
 
-Programa desechable que responde a las dudas del
-[diseño de la sincronización](superpowers/specs/2026-12-23-sincronizacion-automatica-design.md).
+Programa desechable que comprueba si la sincronización es posible en una consola real.
 **No es SaveBridge** y no sirve para pasar partidas.
 
 Estado: la app se ha probado en una consola. Falta una parte del apartado A, un paso del D y el módulo.
