@@ -97,12 +97,12 @@ pub fn download_archive(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<()> {
     let mut s = connect(host, port, options.timeout)?;
-    write!(
-        s,
+    // One write: some senders read the request only once.
+    let request = format!(
         "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         host.trim()
-    )
-    .transport("send request")?;
+    );
+    s.write_all(request.as_bytes()).transport("send request")?;
     let (length, first) = read_head(&mut s)?;
     let l = &options.limits;
     let max = l
@@ -249,9 +249,17 @@ impl ArchiveServer {
         s.set_nonblocking(false)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
         s.set_write_timeout(Some(Duration::from_secs(30)))?;
-        let mut request = [0u8; 1024];
-        let n = s.read(&mut request)?;
-        let request = &request[..n];
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.starts_with(b"SHUTDOWN")
+            && !request.windows(4).any(|w| w == b"\r\n\r\n")
+            && request.len() < MAX_HEADER
+        {
+            match s.read(&mut buf)? {
+                0 => break,
+                n => request.extend_from_slice(&buf[..n]),
+            }
+        }
         if request.starts_with(b"SHUTDOWN") {
             self.stop();
             return s.write_all(b"HTTP/1.1 200 OK\r\n\r\nServer shutting down");
@@ -268,6 +276,10 @@ impl ArchiveServer {
             file.metadata()?.len()
         )?;
         io::copy(&mut file, &mut s)?;
-        s.shutdown(std::net::Shutdown::Write)
+        s.shutdown(std::net::Shutdown::Write)?;
+        // Closing with unread input resets the connection and can discard the
+        // end of the archive, so wait for the receiver to close first.
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        io::copy(&mut s.take(MAX_HEADER as u64), &mut io::sink()).map(|_| ())
     }
 }
