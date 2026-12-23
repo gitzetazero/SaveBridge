@@ -1,4 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/savebridge-core"]
+members = ["crates/savebridge-core", "crates/savebridge-link"]
 exclude = ["switch/probe/crypto"]
+
+# Unoptimised encryption makes the tests needlessly slow.
+[profile.dev.package."*"]
+opt-level = 2

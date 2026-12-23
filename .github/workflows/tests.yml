@@ -27,6 +27,11 @@ jobs:
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
       - name: Test
         run: cargo test --locked --no-fail-fast
+      - name: Build for the console
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add aarch64-unknown-none
+          cargo build --locked -p savebridge-link --no-default-features --target aarch64-unknown-none
       - name: Lint
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --all-targets -- -D warnings
