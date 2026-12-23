@@ -1,0 +1,84 @@
+name: Switch probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["savebridge/switch-probe"]
+    paths: ["switch/probe/**", ".github/workflows/probe.yml"]
+  pull_request:
+    paths: ["switch/probe/**", ".github/workflows/probe.yml"]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  DEVKIT: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+jobs:
+  pc:
+    name: PC
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: switch/probe/crypto
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy --no-self-update
+      - name: Test
+        run: cargo test --locked --features std
+      - name: Lint
+        run: cargo clippy --locked --features std --all-targets -- -D warnings
+      - name: Build peer
+        run: cargo build --locked --release --features std --bin peer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: savebridge-probe-pc
+          path: switch/probe/crypto/target/release/peer.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  switch:
+    name: Switch
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-none --no-self-update
+      - name: Build the Rust library
+        working-directory: switch/probe/crypto
+        env:
+          RUSTFLAGS: -C relocation-model=pic
+        # Static library only: LTO then rebuilds the precompiled core as relocatable code.
+        run: cargo rustc --locked --release --lib --crate-type staticlib --target aarch64-unknown-none
+      - name: Build the app
+        run: docker run --rm -v "$PWD:/src" -w /src/switch/probe/app "$DEVKIT" make
+      - name: Build the module
+        run: docker run --rm -v "$PWD:/src" -w /src/switch/probe/module "$DEVKIT" make
+      - name: Collect files
+        run: |
+          mkdir -p out/switch
+          cp switch/probe/app/savebridge-probe.nro out/switch/
+          module=out-module/atmosphere/contents/4200000000005B01
+          mkdir -p "$module/flags"
+          cp switch/probe/module/exefs.nsp "$module/"
+          touch "$module/flags/boot2.flag"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: savebridge-probe
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: savebridge-probe-module
+          path: out-module/
+          if-no-files-found: error
+          retention-days: 14

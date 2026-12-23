@@ -114,6 +114,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
     fs::remove_dir_all(path)
 }
 
+/// Writes a file whole or not at all.
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     let mut f = File::create(&tmp)?;

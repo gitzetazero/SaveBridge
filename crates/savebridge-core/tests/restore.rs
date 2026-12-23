@@ -18,6 +18,7 @@ struct Setup {
     t: Temp,
     dest: PathBuf,
     state: PathBuf,
+    keep: VersionKind,
 }
 
 fn old() -> Tree {
@@ -37,6 +38,7 @@ fn setup() -> Setup {
     let s = Setup {
         dest: t.0.join("dest"),
         state: t.0.join("state"),
+        keep: VersionKind::Previous,
         t,
     };
     write_tree(&s.dest, &old());
@@ -58,7 +60,7 @@ impl Setup {
                 root.join("dest2")
             })
         };
-        receive_titles_with_hook(&mut a, &mut resolve, &self.state, hook)
+        receive_titles_with_hook(&mut a, &mut resolve, &self.state, self.keep, hook)
     }
 
     fn fail_at(&self, bytes: &[u8], at: Event) -> Error {
@@ -327,7 +329,7 @@ fn nested_or_shared_destinations_are_rejected() {
                 s.t.0.join(second)
             })
         };
-        let r = receive_titles_with_hook(&mut a, &mut resolve, &s.state, &mut |_| Ok(()));
+        let r = receive_titles_with_hook(&mut a, &mut resolve, &s.state, s.keep, &mut |_| Ok(()));
         assert!(r.is_err(), "{second}");
         assert_eq!(read_tree(&s.dest), old());
     }
@@ -483,4 +485,54 @@ fn emulator_files_stay_on_their_own_device() {
     assert_eq!(s.recover_one().outcome, RecoveryOutcome::Completed);
     assert_eq!(read_tree(&s.dest), expected);
     s.assert_clean();
+}
+
+#[test]
+fn kept_as_conflict_is_not_pruned() {
+    let mut s = setup();
+    s.keep = VersionKind::Conflict;
+    s.receive(&new_archive(), &mut |_| Ok(())).unwrap();
+    s.keep = VersionKind::Previous;
+    for i in 0..7u8 {
+        let bytes = simple_archive(&[("save.dat", &[i])]);
+        s.receive(&bytes, &mut |_| Ok(())).unwrap();
+    }
+    assert_eq!(s.versions(VersionKind::Conflict), [old()]);
+    assert_eq!(s.versions(VersionKind::Previous).len(), 5);
+}
+
+#[test]
+fn conflict_kind_survives_recovery() {
+    let mut s = setup();
+    s.keep = VersionKind::Conflict;
+    s.crash_at(&new_archive(), Event::Committed);
+    s.recover_one();
+    assert_eq!(s.versions(VersionKind::Conflict), [old()]);
+    assert!(s.versions(VersionKind::Previous).is_empty());
+    s.assert_clean();
+}
+
+#[test]
+fn journals_without_a_kind_still_recover() {
+    let s = setup();
+    s.crash_at(&new_archive(), Event::Committed);
+    let path = fs::read_dir(&s.state)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "json"))
+        .unwrap();
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(j.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, j.to_string()).unwrap();
+    s.recover_one();
+    assert_eq!(s.versions(VersionKind::Previous), [old()]);
+}
+
+#[test]
+fn a_title_without_a_folder_is_reported() {
+    let s = setup();
+    let mut a = open(&s.t.0, &new_archive()).unwrap();
+    let r = savebridge_core::receive_titles(&mut a, &mut |_| None, &s.state);
+    assert!(matches!(r, Err(Error::MissingMapping(id)) if id == TID));
+    assert_eq!(read_tree(&s.dest), old());
 }
