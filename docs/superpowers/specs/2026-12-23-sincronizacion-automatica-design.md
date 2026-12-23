@@ -1,6 +1,6 @@
 # Sincronización automática entre Switch y PC
 
-Fecha: 2026-12-23. Estado: **pendiente de aprobación**. Nada de esto está programado.
+Fecha: 2026-12-23. Estado: **aprobado el 2026-12-23**. Nada de esto está programado todavía.
 
 ## Para qué
 
