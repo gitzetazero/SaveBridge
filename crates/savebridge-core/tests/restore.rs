@@ -445,3 +445,41 @@ fn empty_folders_survive_a_transfer() {
     assert_eq!(read_tree(&s.dest), new());
     assert!(s.dest.join("empty/inner").is_dir());
 }
+
+#[test]
+fn emulator_files_stay_on_their_own_device() {
+    const LOCAL: &str = ".yuzu_save_size";
+    let s = setup();
+    let src = s.t.0.join("src");
+    write_tree(&src, &new());
+    fs::write(src.join(LOCAL), b"SENDER").unwrap();
+    let source = SourceTitle {
+        title_id: TID.into(),
+        folder: src,
+        name: None,
+        profile: None,
+    };
+    let zip = s.t.0.join("out.zip");
+    let m = build_archive(&zip, &[source], &Limits::default()).unwrap();
+    assert_eq!(m.files.len(), 2, "local files must not be sent");
+
+    fs::write(s.dest.join(LOCAL), b"RECEIVER").unwrap();
+    let mut expected = new();
+    expected.insert(LOCAL.into(), b"RECEIVER".to_vec());
+    s.receive(&fs::read(&zip).unwrap(), &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(read_tree(&s.dest), expected);
+
+    // An archive from elsewhere cannot replace it either.
+    let foreign = simple_archive(&[
+        ("save.dat", b"NEW"),
+        ("sub/x.bin", b"xyz"),
+        (LOCAL, b"FOREIGN"),
+    ]);
+    s.receive(&foreign, &mut |_| Ok(())).unwrap();
+    assert_eq!(read_tree(&s.dest), expected);
+    s.crash_at(&foreign, Event::Swapped(0));
+    assert_eq!(s.recover_one().outcome, RecoveryOutcome::Completed);
+    assert_eq!(read_tree(&s.dest), expected);
+    s.assert_clean();
+}

@@ -20,6 +20,9 @@ user interface yet, so the Python desktop app does not use it.
 A tree found at a destination is deleted only if it matches the incoming archive byte for byte.
 Anything else is moved to the history as a `-conflict` version, which is never pruned.
 
+`.yuzu_save_size`, which some emulators keep beside a save, belongs to the device. It is not sent,
+and a restore keeps the receiver's own copy.
+
 Archives are compatible in both directions, except where the table says otherwise. Journals are
 not: the Rust core uses schema 2 and leaves Python journals alone.
 
@@ -42,4 +45,5 @@ a full MinGW-w64 or the Visual Studio build tools.
 - Restoring an older version from the history is a manual copy.
 - Running emulators are not detected. A save that is open is refused only if the emulator's file
   locks prevent moving it.
-- Nothing has been tested on a Switch, or with a real emulator save.
+- Nothing has been tested on a Switch. A copy of a real Fritchii save was packed and restored
+  correctly, but the result was not loaded in the emulator.

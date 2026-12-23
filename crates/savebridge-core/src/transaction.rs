@@ -221,6 +221,15 @@ impl Transaction<'_> {
             self.stage(archive, i, &titles[i], hook)?;
         }
         for i in self.each() {
+            let (dest, stage, _) = self.paths(i);
+            for name in manifest::LOCAL_FILES {
+                if fsutil::exists(&dest.join(name)).transaction("read current save")? {
+                    fs::copy(dest.join(name), stage.join(name))
+                        .transaction("keep the emulator's own files")?;
+                }
+            }
+        }
+        for i in self.each() {
             if !self
                 .matches(i, &self.paths(i).1)
                 .transaction("verify staged data")?

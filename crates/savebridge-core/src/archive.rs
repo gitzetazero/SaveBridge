@@ -114,7 +114,9 @@ fn scan(folder: &Path) -> Result<Vec<fsutil::Walked>> {
     let mut found =
         fsutil::walk(folder).archive(&format!("read save folder {}", folder.display()))?;
     // SaveBridge's own state is never part of a save.
-    found.retain(|w| w.relative.split('/').next() != Some(".savebridge"));
+    found.retain(|w| {
+        w.relative.split('/').next() != Some(".savebridge") && !manifest::is_local(&w.relative)
+    });
     Ok(found)
 }
 

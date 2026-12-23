@@ -13,7 +13,7 @@ use std::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::manifest::FileEntry;
+use crate::manifest::{self, FileEntry};
 
 /// A unique 32-digit hex identifier. Unique, not secret.
 pub fn new_id() -> String {
@@ -197,12 +197,13 @@ pub fn walk(root: &Path) -> io::Result<Vec<Walked>> {
     Ok(out)
 }
 
-/// True if `root` holds exactly `files`, byte for byte.
+/// True if `root` holds exactly `files`, byte for byte, apart from the
+/// emulator's own files.
 pub fn matches_inventory(root: &Path, files: &[FileEntry]) -> io::Result<bool> {
     let expected: HashMap<&str, &FileEntry> = files.iter().map(|f| (f.path.as_str(), f)).collect();
     let found: Vec<Walked> = walk(root)?
         .into_iter()
-        .filter(|w| w.meta.is_file())
+        .filter(|w| w.meta.is_file() && !manifest::is_local(&w.relative))
         .collect();
     if found.len() != expected.len() {
         return Ok(false);

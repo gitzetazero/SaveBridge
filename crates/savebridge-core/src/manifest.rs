@@ -9,6 +9,14 @@ pub const PROTOCOL_VERSION: u64 = 1;
 pub const MANIFEST_NAME: &str = "savebridge-manifest.json";
 /// Folder the Switch app adds with the title name; it is not save data.
 const TITLE_NAME_DIR: &str = "Title_Name";
+/// Files that emulators keep beside a save to describe their own container.
+/// They stay on the device they belong to.
+pub(crate) const LOCAL_FILES: [&str; 1] = [".yuzu_save_size"];
+
+/// True for a path, relative to a save folder, that must not be transferred.
+pub(crate) fn is_local(relative: &str) -> bool {
+    LOCAL_FILES.iter().any(|f| f.eq_ignore_ascii_case(relative))
+}
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -92,7 +100,7 @@ pub struct Manifest {
 
 /// True for paths (relative to a title root) that are metadata, not save data.
 pub(crate) fn is_metadata(relative: &str) -> bool {
-    paths::strip_root(relative, TITLE_NAME_DIR).is_some()
+    is_local(relative) || paths::strip_root(relative, TITLE_NAME_DIR).is_some()
 }
 
 pub fn is_title_id(s: &str) -> bool {
