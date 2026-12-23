@@ -49,6 +49,9 @@ cargo test
 python -m unittest discover -s tests -t .
 ```
 
+GitHub Actions runs both on Windows for every pull request and every push to `main`, along with
+clippy and a formatting check.
+
 ## License and credits
 
 MIT, see [LICENSE](LICENSE). `desktop/main.py` is derived from NX-Save-Sync,
