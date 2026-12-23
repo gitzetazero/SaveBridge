@@ -57,7 +57,7 @@ Building needs Rust with Microsoft's C++ build tools.
 cargo test
 ```
 
-GitHub Actions runs the tests on Windows for every pull request and every push to `main`, along with
+GitHub Actions runs the tests on Windows for every change, along with
 clippy, a formatting check and a build of the console code.
 
 ## License and credits

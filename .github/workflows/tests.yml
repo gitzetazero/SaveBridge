@@ -3,16 +3,20 @@ name: Tests
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "savebridge/**"]
 
 permissions:
   contents: read
 
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+
   rust:
     name: Rust
     runs-on: windows-latest
@@ -23,23 +27,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: tests-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       - name: Install Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
       - name: Test
         run: cargo test --locked --no-fail-fast
-      - name: Build the Windows app
-        if: ${{ !cancelled() }}
-        env:
-          # The program then needs no Visual C++ files on the user's PC.
-          RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --locked --release -p savebridge-pc --target x86_64-pc-windows-msvc
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: SaveBridge-Windows
-          path: target/x86_64-pc-windows-msvc/release/SaveBridge.exe
-          if-no-files-found: error
-          retention-days: 30
       - name: Build for the console
         if: ${{ !cancelled() }}
         run: |
