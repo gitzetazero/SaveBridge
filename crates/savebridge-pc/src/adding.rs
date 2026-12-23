@@ -169,11 +169,17 @@ impl Adding {
             .and_then(|w| all.iter().find(|p| p.id == w.profile))
             .or_else(|| all.iter().find(|p| p.name.as_ref() == name))
             .or_else(|| all.first());
-        self.choice = Some(Last {
+        let choice = Some(Last {
             user,
             emulator,
             profile: profile.map(|p| p.id.clone()).unwrap_or_default(),
         });
+        if self.choice != choice {
+            // They were about other saves.
+            self.marked.clear();
+            self.by_hand = None;
+        }
+        self.choice = choice;
     }
 
     /// Returns `true` after turning some on.

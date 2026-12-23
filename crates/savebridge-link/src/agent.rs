@@ -235,7 +235,9 @@ impl<C: Console> Agent<C> {
                 })
             }
             Request::Catalog => {
-                let (users, saves) = (self.console.users()?, self.console.saves(None)?);
+                // Without names, the PC numbers them.
+                let users = self.console.users().unwrap_or_default();
+                let saves = self.console.saves(None)?;
                 c.send(&Response::Catalog { users, saves })
             }
             Request::Game(title) => {

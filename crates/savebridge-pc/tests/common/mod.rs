@@ -99,6 +99,7 @@ pub fn places(install: &Path) -> Places {
     Places {
         saves: nand.clone(),
         nand,
+        linked: Vec::new(),
     }
 }
 

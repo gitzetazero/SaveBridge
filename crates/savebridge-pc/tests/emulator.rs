@@ -43,6 +43,7 @@ fn both(folder: PathBuf) -> Result<Places, Problem> {
     Ok(Places {
         nand: folder.clone(),
         saves: folder,
+        linked: Vec::new(),
     })
 }
 
@@ -133,13 +134,19 @@ fn the_settings_can_move_the_saves() {
     let expected = Places {
         nand: PathBuf::from(&nand_text),
         saves: PathBuf::from(&saves_text),
+        linked: Vec::new(),
     };
     assert_eq!(read(&format!("{head}{two}")), Ok(expected));
+    // The emulator does not look at the mark if the folder is there.
+    for mark in ["", "nand_directory\\default=true\r\n"] {
+        let ini = format!("{head}{mark}nand_directory={nand_text}");
+        assert_eq!(read(&ini), both(PathBuf::from(&nand_text)), "{ini}");
+    }
     // Values that the emulator does not use.
     for ini in [
         String::new(),
-        format!("{head}nand_directory\\default=true\r\nnand_directory={nand_text}"),
-        format!("{head}nand_directory={nand_text}"),
+        // Its default, written when the folder was somewhere else.
+        format!("{head}nand_directory\\default=true\r\nnand_directory=Q:/nowhere/nand"),
         format!("{head}{}", own("save_directory", "")),
         format!("[Other]\r\n{}", own("nand_directory", &nand_text)),
     ] {
@@ -156,6 +163,23 @@ fn the_settings_can_move_the_saves() {
     }
     fs::write(user.join("config/qt-config.ini"), [0xff, 0xfe, 0, 1]).unwrap();
     assert_eq!(find(Kind::Eden, &folder), Err(Problem::Settings));
+}
+
+/// The link can be in the other emulator, where it cannot be seen.
+#[test]
+fn a_game_that_eden_says_is_linked_is_shared() {
+    let t = Temp::new();
+    let folder = program(&t, Kind::Eden, true);
+    let ini = "[UI]\nPaths\\ryujinx_linked\\1\\program_id=72057594037927936\n\
+        ryujinx_linked\\1\\program_id=72057594037927937\n\
+        ryujinx_linked\\2\\program_id=\"72057594037927938\"\n\
+        ryujinx_linked\\3\\program_id=72057594037927939\n\
+        ryujinx_linked\\size=2\nfavorites\\1\\program_id=72057594037927940\n";
+    settings(&folder.join("user"), ini);
+    let places = find(Kind::Eden, &folder).unwrap();
+    let base = 0x0100_0000_0000_0000;
+    let shared = |n: u64| save_folder(&places, PROFILE, base + n) == Some(Folder::Linked);
+    assert_eq!([1, 2, 3, 4].map(shared), [true, true, false, false]);
 }
 
 /// What is remembered about a save depends on the text of its path.

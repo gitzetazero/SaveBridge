@@ -89,6 +89,26 @@ pub struct Places {
     pub nand: PathBuf,
     /// The folder that has `user/save`.
     pub saves: PathBuf,
+    /// Games that share their save with Ryujinx, whichever has the real folder.
+    pub linked: Vec<u64>,
+}
+
+impl Places {
+    /// True if `folder` is inside, however it is written.
+    pub fn hold(&self, folder: &Path) -> bool {
+        real(folder).starts_with(real(&self.saves))
+    }
+}
+
+/// The path without links. The end of it may not exist yet.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.into(),
+    }
 }
 
 fn has_program(kind: Kind, folder: &Path) -> bool {
@@ -144,14 +164,23 @@ impl Emulator {
         let default = data.join("nand");
         let place = |key| match settings.get(key) {
             None => Ok(None),
-            Some(text) => self.folder(text, &default).map(Some),
+            Some((text, usual)) => match self.folder(text, &default) {
+                // Written when everything was somewhere else.
+                Err(_) if usual => Ok(None),
+                found => found.map(Some),
+            },
         };
         let nand = place("nand_directory")?.unwrap_or_else(|| default.clone());
         let saves = place("save_directory")?.unwrap_or_else(|| nand.clone());
         if !nand.is_dir() || !saves.is_dir() {
             return Err(Problem::NoData);
         }
-        Ok(Places { nand, saves })
+        let linked = settings.linked;
+        Ok(Places {
+            nand,
+            saves,
+            linked,
+        })
     }
 
     /// A folder written in the settings. If it is the default one, its usual
@@ -195,35 +224,61 @@ fn is_user(folder: &Path) -> bool {
 }
 
 /// The part of `qt-config.ini` about folders.
-struct Settings(BTreeMap<String, String>);
+#[derive(Default)]
+struct Settings {
+    folders: BTreeMap<String, String>,
+    linked: Vec<u64>,
+}
 
 impl Settings {
     fn read(path: &Path) -> Result<Settings, Problem> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings(BTreeMap::new())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
             Err(_) => return Err(Problem::Settings),
         };
         let text = String::from_utf8(bytes).map_err(|_| Problem::Settings)?;
-        let mut values = BTreeMap::new();
+        let mut folders = BTreeMap::new();
+        let (mut linked, mut count) = (Vec::new(), usize::MAX);
         let mut inside = false;
         for line in text.trim_start_matches('\u{feff}').lines() {
             let line = line.trim();
             if line.starts_with('[') {
                 inside = matches!(line, "[Data%20Storage]" | "[Data Storage]");
-            } else if inside && let Some((key, value)) = line.split_once('=') {
-                values.insert(key.trim().into(), value.trim().into());
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            if let Some((_, key)) = key.split_once("ryujinx_linked\\") {
+                // A list: `size`, and `1\program_id`, `2\program_id`…
+                let value = value.trim_matches('"');
+                match key.split_once('\\') {
+                    None if key == "size" => count = value.parse().unwrap_or(count),
+                    Some((n, "program_id")) => {
+                        if let (Ok(n), Ok(title)) = (n.parse::<usize>(), value.parse::<u64>()) {
+                            linked.push((n, title));
+                        }
+                    }
+                    _ => {}
+                }
+            } else if inside {
+                folders.insert(key.into(), value.into());
             }
         }
-        Ok(Settings(values))
+        // What is after the end is left from before.
+        linked.retain(|(n, _)| *n <= count);
+        let linked = linked.into_iter().map(|(_, title)| title).collect();
+        Ok(Settings { folders, linked })
     }
 
-    /// `None` if the emulator uses its own default.
-    fn get(&self, key: &str) -> Option<&str> {
-        let default = self.0.get(&format!("{key}\\default"));
-        let value = self.0.get(key)?.trim_matches('"').trim();
-        let custom = default.is_some_and(|d| d == "false") && !value.is_empty();
-        custom.then_some(value)
+    /// The folder, and if it is marked as the default one. The emulator uses it
+    /// anyway. `None` if there is nothing written.
+    fn get(&self, key: &str) -> Option<(&str, bool)> {
+        let mark = self.folders.get(&format!("{key}\\default"));
+        let value = self.folders.get(key)?.trim_matches('"').trim();
+        (!value.is_empty()).then_some((value, mark.is_some_and(|m| m == "true")))
     }
 }
 
@@ -323,6 +378,9 @@ pub enum Folder {
 pub fn save_folder(places: &Places, profile: &str, title: u64) -> Option<Folder> {
     if !is_profile(profile) {
         return None;
+    }
+    if places.linked.contains(&title) {
+        return Some(Folder::Linked);
     }
     let title = format!("{title:016X}");
     let account = places.saves.join(ACCOUNT);

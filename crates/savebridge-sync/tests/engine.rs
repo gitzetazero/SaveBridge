@@ -804,6 +804,30 @@ fn a_lost_answer_does_not_ask() {
     s.assert_saves(b"2", b"2");
 }
 
+/// Every try writes the whole save on the console.
+#[test]
+fn a_write_that_fails_is_not_repeated_without_end() {
+    let s = setup().shared();
+    let mut engine = s.engine();
+    let mut sync = || engine.sync(&mut s.console.connect()).outcomes.remove(0).1;
+    s.play_pc(b"1");
+    s.console.switch.fail_replace(ReplaceFault::BeforeCommit);
+    let failed = sync();
+    assert!(matches!(failed, Outcome::Failed(_)));
+    // It would work now, but nothing says so.
+    assert_eq!(sync(), failed);
+    s.assert_saves(b"1", b"0");
+    // Something else is worth another try.
+    s.play_pc(b"2");
+    assert_eq!(sync(), Outcome::Moved { to: Side::Switch });
+    s.play_pc(b"3");
+    s.console.switch.fail_replace(ReplaceFault::BeforeCommit);
+    assert!(matches!(sync(), Outcome::Failed(_)));
+    engine.try_again();
+    let end = engine.sync(&mut s.console.connect()).outcomes.remove(0).1;
+    assert_eq!(end, Outcome::Moved { to: Side::Switch });
+}
+
 #[test]
 fn a_save_that_did_not_arrive_is_not_taken_as_shared() {
     for fault in [ReplaceFault::BeforeCommit, ReplaceFault::BeforeNoting] {

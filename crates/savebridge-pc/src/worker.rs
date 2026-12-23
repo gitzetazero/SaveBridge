@@ -441,7 +441,7 @@ impl Work {
         self.current.config.links(appdata)
     }
 
-    /// Tells the engine if the emulator that uses a folder is open.
+    /// Tells the engine if an emulator that uses a folder is open.
     fn emulator_open(&self) -> savebridge_sync::EmulatorOpen {
         let open = self.options.emulator_open.clone();
         let plain = |f: &Path| {
@@ -462,10 +462,19 @@ impl Work {
             Some((plain(&l.as_ref().ok()?.pc_folder), emulator.clone()))
         };
         let owners: Vec<_> = self.links.iter().filter_map(owner).collect();
+        let appdata = self.options.appdata.clone();
+        // Two emulators can have the same folder in their settings.
+        let shares = move |e: &Emulator, folder: &Path| match e.places(appdata.as_deref()) {
+            Ok(places) => places.hold(folder),
+            // One that was never set up here has nothing to say.
+            Err(_) => e.program.is_some() || e.data.is_some(),
+        };
         Box::new(move |folder| {
-            let folder = plain(folder);
-            match owners.iter().find(|(f, _)| *f == folder) {
-                Some((_, emulator)) => open(emulator),
+            let name = plain(folder);
+            match owners.iter().find(|(f, _)| *f == name) {
+                Some((_, owner)) => all
+                    .iter()
+                    .any(|e| (e.kind == owner.kind || shares(e, folder)) && open(e)),
                 None => all.iter().any(|e| open(e)),
             }
         })
@@ -541,7 +550,12 @@ impl Work {
     fn obey(&mut self, command: Command) -> bool {
         let mut config = self.current.config.clone();
         match command {
-            Command::Check => return true,
+            Command::Check => {
+                if let Some(engine) = &mut self.engine {
+                    engine.try_again();
+                }
+                return true;
+            }
             Command::Dismiss => {
                 self.current.message = None;
                 return false;
@@ -719,6 +733,7 @@ impl Work {
     }
 
     fn restore(&mut self, id: &SaveId, version: &Path) -> bool {
+        self.refresh_engine();
         let Some(engine) = self.engine() else {
             return false;
         };

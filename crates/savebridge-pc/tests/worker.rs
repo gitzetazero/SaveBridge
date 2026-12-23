@@ -499,6 +499,36 @@ fn each_game_waits_only_for_its_emulator() {
     assert_eq!(v.config.last.unwrap().emulator, Kind::Eden);
 }
 
+/// Someone who moves to another emulator can keep the folder of the first.
+#[test]
+fn a_folder_of_two_emulators_waits_for_both() {
+    let s = setup();
+    s.switch.add_save(GAME, &[("save", b"0")]);
+    let first = emulator(&s.t.0);
+    let second = eden(&s.t.0, &[]);
+    let nand = first.join("user/nand").to_str().unwrap().replace('\\', "/");
+    fs::create_dir_all(second.join("user/config")).unwrap();
+    let ini = format!("[Data%20Storage]\nsave_directory\\default=false\nsave_directory={nand}\n");
+    fs::write(second.join("user/config/qt-config.ini"), ini).unwrap();
+    s.emulator_open.store(true, Ordering::SeqCst);
+    let w = s.ready();
+    set_emulator(&w, Kind::Eden, &second);
+    w.send(Command::SetGames(vec![eden_link(GAME.title)]));
+    let v = wait(&w, |v| {
+        v.games.len() == 1
+            && v.games[0].emulator == Kind::Eden
+            && !matches!(v.games[0].status, Status::Unknown)
+    });
+    assert_eq!(v.games[0].status, Status::EmulatorOpen);
+    let save = saves(&first)
+        .join(PROFILE)
+        .join(format!("{:016X}", GAME.title));
+    assert!(!save.exists());
+    s.emulator_open.store(false, Ordering::SeqCst);
+    status(&w, Status::InSync);
+    assert_eq!(fs::read(save.join("save")).unwrap(), b"0");
+}
+
 /// Answers as version 0.1 does, to one connection.
 fn old_console(s: &Setup, session: impl FnOnce(&Identity) -> Session + Send + 'static) {
     let own = Identity::from_private(*s.own.private()).unwrap();

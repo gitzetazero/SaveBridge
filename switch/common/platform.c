@@ -121,7 +121,9 @@ uint32_t sbc_game(uint64_t title, SbcGotGame got, void *context) {
         size >= sizeof(data->nacp) && size <= sizeof(*data)) {
         NacpLanguageEntry *entry = NULL;
         const char *name = NULL;
-        if (R_SUCCEEDED(nsGetApplicationDesiredLanguage(&data->nacp, &entry)) && entry) {
+        // Any other format is compressed.
+        if (data->nacp.titles_data_format == 0 &&
+            R_SUCCEEDED(nsGetApplicationDesiredLanguage(&data->nacp, &entry)) && entry) {
             entry->name[sizeof(entry->name) - 1] = 0;
             name = entry->name;
         }

@@ -7,6 +7,7 @@
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use savebridge_core::{
@@ -97,6 +98,18 @@ pub enum Restored {
     Changed,
 }
 
+/// A write that the console could not finish.
+struct Broken {
+    id: SaveId,
+    pc: Option<Fingerprint>,
+    commit: u64,
+    at: Instant,
+    why: Refusal,
+}
+
+/// Before trying again the same write. Each one wears the console's storage.
+const AGAIN: Duration = Duration::from_secs(30 * 60);
+
 pub struct Engine {
     data: PathBuf,
     links: Vec<Link>,
@@ -107,6 +120,7 @@ pub struct Engine {
     emulator_open: EmulatorOpen,
     /// Not reported yet.
     set_aside: Vec<PathBuf>,
+    broken: Vec<Broken>,
     _lock: File,
 }
 
@@ -137,6 +151,7 @@ impl Engine {
             listings: Listings::default(),
             emulator_open,
             set_aside: Vec::new(),
+            broken: Vec::new(),
             _lock: lock,
         };
         engine.recover()?;
@@ -159,6 +174,11 @@ impl Engine {
     /// they failed.
     pub fn set_stuck(&mut self, stuck: Vec<SaveId>) {
         self.stuck = stuck;
+    }
+
+    /// The user wants another try of what failed.
+    pub fn try_again(&mut self) {
+        self.broken.clear();
     }
 
     /// Saves that recovering an interrupted restore moved to the history since
@@ -399,6 +419,11 @@ impl Engine {
                 _ => Outcome::Nothing,
             },
             Decision::Copy { from: Side::Pc } => {
+                self.broken.retain(|b| b.at.elapsed() < AGAIN);
+                let same = |b: &&Broken| (b.id, b.pc, b.commit) == (id, pc, info.commit);
+                if let Some(broken) = self.broken.iter().find(same) {
+                    return Err(LinkError::Refused(broken.why).into());
+                }
                 if !fits(&pc_listing, info) {
                     return Ok(Outcome::TooBig);
                 }
@@ -417,7 +442,18 @@ impl Engine {
                 let mut sending = game;
                 sending.sending = pc.map(|pc| (token, pc));
                 self.state.set(&id, sending)?;
-                let (commit, stored) = client.replace(&id, switch, &copy, token)?;
+                let done = client.replace(&id, switch, &copy, token);
+                if let Err(SyncError::Link(LinkError::Refused(why @ Refusal::Storage(_)))) = done {
+                    self.broken.retain(|b| b.id != id);
+                    self.broken.push(Broken {
+                        id,
+                        pc,
+                        commit: info.commit,
+                        at: Instant::now(),
+                        why,
+                    });
+                }
+                let (commit, stored) = done?;
                 if Some(stored) != pc {
                     self.state.set(&id, game)?;
                     return Ok(Outcome::Failed("the console stored other data".into()));
