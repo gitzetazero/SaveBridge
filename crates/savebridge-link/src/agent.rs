@@ -4,7 +4,7 @@ use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec, vec::Ve
 
 use crate::{
     Channel, Fingerprint, Identity, Io, Key, LinkError, Listing, MAX_FILES, Mode, Refusal, Request,
-    Response, Rng, SaveId, SaveInfo, Session, VERSION, new_code,
+    Response, Rng, SaveId, SaveInfo, Session, Told, VERSION, new_code,
 };
 
 const PAIRING_MS: u64 = 120_000;
@@ -17,8 +17,8 @@ const RESERVED_BLOCKS: u64 = 64;
 pub trait Console {
     /// Milliseconds that never go backwards.
     fn now_ms(&self) -> u64;
-    /// Remembers the paired PC across restarts, or forgets it.
-    fn save_peer(&mut self, peer: Option<&Key>) -> Result<(), Refusal>;
+    /// Remembers the paired PC and its name across restarts, or forgets it.
+    fn save_peer(&mut self, peer: Option<(&Key, &str)>) -> Result<(), Refusal>;
     fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal>;
     fn game_open(&mut self, title: u64) -> Result<bool, Refusal>;
     /// Reads and hashes the current save.
@@ -38,6 +38,12 @@ pub trait Console {
     /// Replaces the whole save with the staged files in ONE commit. Keeps
     /// `.nx_save_meta.bin` and `.yuzu_save_size`. Must fail if the game is open.
     fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal>;
+    /// What the PC says about the last synchronization.
+    fn told(&mut self, _id: &SaveId, _told: Told) {}
+    /// Bytes of a save received so far.
+    fn progress(&mut self, _id: &SaveId, _done: u64, _total: u64) {}
+    /// The connection ended. Nothing may stay open.
+    fn idle(&mut self) {}
 }
 
 struct Pairing {
@@ -97,6 +103,18 @@ impl<C: Console> Agent<C> {
         self.peer
     }
 
+    pub fn set_enabled(&mut self, titles: Vec<u64>) {
+        self.enabled = titles;
+    }
+
+    pub fn console(&mut self) -> &mut C {
+        &mut self.console
+    }
+
+    pub fn cancel_pairing(&mut self) {
+        self.pairing = None;
+    }
+
     pub fn forget_peer(&mut self) -> Result<(), Refusal> {
         self.peer = None;
         self.console.save_peer(None)
@@ -104,7 +122,13 @@ impl<C: Console> Agent<C> {
 
     /// Attends one connection until it ends. An error is no reason to stop:
     /// the caller goes on to accept the next one.
-    pub fn serve(&mut self, mut io: impl Io) -> Result<(), LinkError> {
+    pub fn serve(&mut self, io: impl Io) -> Result<(), LinkError> {
+        let result = self.attend(io);
+        self.console.idle();
+        result
+    }
+
+    fn attend(&mut self, mut io: impl Io) -> Result<(), LinkError> {
         let mut mode = [0];
         io.read_exact(&mut mode)?;
         match Mode::from_byte(mode[0]).ok_or(LinkError::Protocol)? {
@@ -120,8 +144,10 @@ impl<C: Console> Agent<C> {
         let code = pairing.ok_or(LinkError::Code)?.code;
         let session = Session::pair(false, &self.identity, &code, self.rng)?;
         let mut c = Channel::accept(io, session)?;
-        self.greet(&mut c, |agent, peer| {
-            agent.console.save_peer(Some(&peer))?;
+        self.greet(&mut c, |agent, peer, name| {
+            // It is only for the screen, so any length limit will do.
+            let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+            agent.console.save_peer(Some((&peer, &name)))?;
             agent.peer = Some(peer);
             Ok(())
         })
@@ -131,7 +157,7 @@ impl<C: Console> Agent<C> {
         let peer = self.peer.ok_or(LinkError::Crypto)?;
         let session = Session::sync(false, &self.identity, &peer, self.rng)?;
         let mut c = Channel::accept(io, session)?;
-        self.greet(&mut c, |_, _| Ok(()))?;
+        self.greet(&mut c, |_, _, _| Ok(()))?;
         loop {
             let request = match c.recv() {
                 Err(LinkError::Io) => return Ok(()),
@@ -149,13 +175,13 @@ impl<C: Console> Agent<C> {
     fn greet<T: Io>(
         &mut self,
         c: &mut Channel<T>,
-        before: impl FnOnce(&mut Self, Key) -> Result<(), LinkError>,
+        before: impl FnOnce(&mut Self, Key, &str) -> Result<(), LinkError>,
     ) -> Result<(), LinkError> {
-        let Request::Hello { version, .. } = c.recv()? else {
+        let Request::Hello { version, name } = c.recv()? else {
             return Err(LinkError::Protocol);
         };
         if version == VERSION {
-            before(self, c.peer())?;
+            before(self, c.peer(), &name)?;
         }
         // A PC with another version learns why it is turned away.
         c.send(&Response::Hello {
@@ -180,6 +206,13 @@ impl<C: Console> Agent<C> {
                 c.send(&Response::Saves(saves))
             }
             Request::Read(id) => self.read(c, id),
+            Request::Tell { id, told } => {
+                if !self.enabled.contains(&id.title) {
+                    return Err(Refusal::NotEnabled.into());
+                }
+                self.console.told(&id, told);
+                c.send(&Response::Ready)
+            }
             Request::Replace { id, expected, new } => {
                 let result = self.replace(c, id, expected, new);
                 let _ = self.console.stage_clear();
@@ -267,10 +300,18 @@ impl<C: Console> Agent<C> {
         // The PC sends everything before it listens, so a full card is
         // reported at the end.
         let mut staged = Ok(());
+        let total = new
+            .files
+            .iter()
+            .fold(0, |n: u64, f| n.saturating_add(f.size));
+        let mut done = 0;
+        self.console.progress(&id, done, total);
         for f in &new.files {
             staged = staged.and_then(|()| self.console.stage_append(&f.path, &[]));
             c.recv_data(f.size, &mut |data| {
                 staged = staged.and_then(|()| self.console.stage_append(&f.path, data));
+                done += data.len() as u64;
+                self.console.progress(&id, done, total);
                 Ok(())
             })?;
         }

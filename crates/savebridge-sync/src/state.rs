@@ -24,6 +24,10 @@ pub struct Choice {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameState {
+    /// Console and PC folder that the rest is about. With any other pair
+    /// nothing is known.
+    #[serde(default)]
+    pub pair: Option<[u8; 32]>,
     /// Last save that both sides had.
     pub shared: Option<Fingerprint>,
     /// Commit number and fingerprint of the console save copied to this PC.

@@ -4,7 +4,7 @@ use std::{
 };
 
 use savebridge_link::{Key, discovery};
-use savebridge_sync::{random, search};
+use savebridge_sync::{random, search, search_any};
 
 const CONSOLE: Key = [3; 32];
 const OTHER: Key = [4; 32];
@@ -77,4 +77,23 @@ fn random_is_not_constant() {
     random(&mut b);
     assert_ne!(a, b);
     assert_ne!(a, [0; 32]);
+}
+
+#[test]
+fn finds_every_console_once() {
+    let port = console(|q| vec![discovery::answer(q, &CONSOLE).unwrap(); 2]);
+    let found = search_any(&local(&["127.0.0.1"]), ("127.0.0.1", port), 2);
+    assert_eq!(found, local(&["127.0.0.1"]));
+}
+
+#[test]
+fn search_for_any_console_ignores_other_messages() {
+    let port = console(|q| {
+        let old = discovery::answer(&discovery::query([9; 8]), &CONSOLE).unwrap();
+        let mut long = discovery::answer(q, &CONSOLE).unwrap();
+        long.push(0);
+        vec![old, long, b"SBA1".to_vec(), q.to_vec()]
+    });
+    let found = search_any(&local(&["127.0.0.1"]), ("127.0.0.1", port), 1);
+    assert!(found.is_empty());
 }

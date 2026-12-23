@@ -1,0 +1,15 @@
+[package]
+name = "savebridge-screens"
+version = "0.1.0"
+edition = "2024"
+description = "The screens of SaveBridge on the console, drawn into an image"
+license = "MIT"
+repository = "https://github.com/gitzetazero/SaveBridge"
+publish = false
+
+[dependencies]
+tiny-skia = { version = "0.12.0", default-features = false, features = ["no-std-float"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["no-std-float"] }
+
+[dev-dependencies]
+png = "0.18.1"

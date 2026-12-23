@@ -1,0 +1,215 @@
+// What the Rust code needs from the console. See savebridge.h.
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+#include <switch.h>
+
+#include "savebridge.h"
+
+#define NO_PROCESS SBC_NO_PROCESS
+#define PATH_NOT_FOUND MAKERESULT(2, 1)
+#define TOO_LONG MAKERESULT(Module_Libnx, LibnxError_BadInput)
+
+static Mutex g_lock;
+static FsFileSystem g_save;
+
+void sbc_lock(void) { mutexLock(&g_lock); }
+void sbc_unlock(void) { mutexUnlock(&g_lock); }
+
+void *sbc_alloc(size_t align, size_t size) { return memalign(align, size); }
+void sbc_free(void *p) { free(p); }
+
+// Leaves quietly: a crash report would cover the game that is open.
+void sbc_stop(void) { svcExitProcess(); }
+
+uint64_t sbc_now_ms(void) { return armTicksToNs(armGetSystemTick()) / 1000000; }
+
+int64_t sbc_time(void) {
+    u64 now = 0;
+    return R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &now)) ? (int64_t)now : 0;
+}
+
+bool sbc_moment(int64_t time, SbcMoment *out) {
+    TimeCalendarTime c;
+    TimeCalendarAdditionalInfo info;
+    if (time <= 0 || R_FAILED(timeToCalendarTimeWithMyRule((u64)time, &c, &info))) return false;
+    *out = (SbcMoment){c.year, c.month, c.day, c.hour, c.minute};
+    return true;
+}
+
+void sbc_random(void *out, size_t len) { randomGet(out, len); }
+
+static uint32_t add_save(const FsSaveDataInfo *info, SbcSave *out) {
+    FsSaveDataExtraData extra;
+    Result rc = fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(
+        &extra, sizeof(extra), (FsSaveDataSpaceId)info->save_data_space_id, info->save_data_id);
+    if (R_FAILED(rc)) return rc;
+    *out = (SbcSave){
+        .title = info->application_id,
+        .commit = extra.commit_id,
+        .capacity = extra.data_size,
+        .journal = extra.journal_size,
+    };
+    memcpy(out->user, &info->uid, sizeof(out->user));
+    return 0;
+}
+
+uint32_t sbc_saves(const uint64_t *titles, uint32_t count, SbcSave *out, uint32_t max,
+                   uint32_t *found) {
+    *found = 0;
+    FsSaveDataInfoReader reader;
+    Result rc = fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User);
+    if (R_FAILED(rc)) return rc;
+    while (*found < max) {
+        FsSaveDataInfo info;
+        s64 read = 0;
+        rc = fsSaveDataInfoReaderRead(&reader, &info, 1, &read);
+        if (R_FAILED(rc) || read == 0) break;
+        if (info.save_data_type != FsSaveDataType_Account) continue;
+        for (uint32_t i = 0; i < count; i++) {
+            if (info.application_id != titles[i]) continue;
+            rc = add_save(&info, &out[*found]);
+            if (R_SUCCEEDED(rc)) ++*found;
+            break;
+        }
+        if (R_FAILED(rc)) break;
+    }
+    fsSaveDataInfoReaderClose(&reader);
+    return rc;
+}
+
+// The sessions are closed each time, because the console allows very few.
+uint32_t sbc_open_title(uint64_t *out) {
+    *out = 0;
+    u64 pid = 0;
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) return rc;
+    rc = pmdmntGetApplicationProcessId(&pid);
+    pmdmntExit();
+    if (rc == NO_PROCESS) return 0;
+    if (R_FAILED(rc)) return rc;
+    rc = pminfoInitialize();
+    if (R_FAILED(rc)) return rc;
+    rc = pminfoGetProgramId(out, pid);
+    pminfoExit();
+    // It can close between both questions.
+    if (rc == NO_PROCESS) {
+        *out = 0;
+        return 0;
+    }
+    // Some games have several programs, numbered from the title.
+    *out &= ~0xFFFUL;
+    return rc;
+}
+
+uint32_t sbc_mount(uint64_t title, const uint8_t *user, bool write) {
+    FsSaveDataAttribute attr = {
+        .application_id = title,
+        .save_data_type = FsSaveDataType_Account,
+    };
+    memcpy(&attr.uid, user, sizeof(attr.uid));
+    return write ? fsOpenSaveDataFileSystem(&g_save, FsSaveDataSpaceId_User, &attr)
+                 : fsOpenReadOnlySaveDataFileSystem(&g_save, FsSaveDataSpaceId_User, &attr);
+}
+
+void sbc_unmount(void) { fsFsClose(&g_save); }
+uint32_t sbc_commit(void) { return fsFsCommit(&g_save); }
+
+static FsFileSystem *root_of(int root) {
+    return root == SBC_SAVE ? &g_save : fsdevGetDeviceFileSystem("sdmc");
+}
+
+// The console reads the whole buffer, not only the text.
+static bool copy_path(char out[FS_MAX_PATH], const char *path) {
+    size_t len = strlen(path);
+    if (len >= FS_MAX_PATH) return false;
+    memset(out, 0, FS_MAX_PATH);
+    memcpy(out, path, len);
+    return true;
+}
+
+#define PATH(name, from)     \
+    char name[FS_MAX_PATH];  \
+    if (!copy_path(name, from)) return TOO_LONG
+
+uint32_t sbc_list(int root, const char *from, SbcEach each, void *context) {
+    PATH(path, from);
+    FsDir dir;
+    Result rc = fsFsOpenDirectory(root_of(root), path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles,
+                                  &dir);
+    if (R_FAILED(rc)) return rc;
+    while (true) {
+        FsDirectoryEntry entry;
+        s64 read = 0;
+        rc = fsDirRead(&dir, &read, 1, &entry);
+        if (R_FAILED(rc) || read == 0) break;
+        each(context, entry.name, entry.type == FsDirEntryType_Dir, (uint64_t)entry.file_size);
+    }
+    fsDirClose(&dir);
+    return rc;
+}
+
+uint32_t sbc_exists(int root, const char *from, bool *out) {
+    PATH(path, from);
+    FsDirEntryType type;
+    Result rc = fsFsGetEntryType(root_of(root), path, &type);
+    *out = R_SUCCEEDED(rc);
+    return rc == PATH_NOT_FOUND ? 0 : rc;
+}
+
+uint32_t sbc_read(int root, const char *from, uint64_t offset, void *out, uint32_t len,
+                  uint32_t *got) {
+    *got = 0;
+    PATH(path, from);
+    FsFile file;
+    Result rc = fsFsOpenFile(root_of(root), path, FsOpenMode_Read, &file);
+    if (R_FAILED(rc)) return rc;
+    // Asking for something after the end is an error on the console.
+    s64 size = 0;
+    rc = fsFileGetSize(&file, &size);
+    if (R_SUCCEEDED(rc) && offset < (uint64_t)size) {
+        u64 n = 0;
+        rc = fsFileRead(&file, (s64)offset, out, len, FsReadOption_None, &n);
+        *got = (uint32_t)n;
+    }
+    fsFileClose(&file);
+    return rc;
+}
+
+uint32_t sbc_create(int root, const char *from, uint64_t size) {
+    PATH(path, from);
+    return fsFsCreateFile(root_of(root), path, (s64)size, 0);
+}
+
+uint32_t sbc_write(int root, const char *from, uint64_t offset, const void *data, uint32_t len) {
+    PATH(path, from);
+    FsFile file;
+    // In a save the files already have their size, so growing is a mistake.
+    u32 mode = root == SBC_CARD ? FsOpenMode_Write | FsOpenMode_Append : FsOpenMode_Write;
+    Result rc = fsFsOpenFile(root_of(root), path, mode, &file);
+    if (R_FAILED(rc)) return rc;
+    rc = fsFileWrite(&file, (s64)offset, data, len, FsWriteOption_Flush);
+    fsFileClose(&file);
+    return rc;
+}
+
+uint32_t sbc_create_dir(int root, const char *from) {
+    PATH(path, from);
+    return fsFsCreateDirectory(root_of(root), path);
+}
+
+uint32_t sbc_remove_file(int root, const char *from) {
+    PATH(path, from);
+    return fsFsDeleteFile(root_of(root), path);
+}
+
+uint32_t sbc_remove_dir_all(int root, const char *from) {
+    PATH(path, from);
+    return fsFsDeleteDirectoryRecursively(root_of(root), path);
+}
+
+uint32_t sbc_rename(int root, const char *from, const char *to) {
+    PATH(a, from);
+    PATH(b, to);
+    return fsFsRenameFile(root_of(root), a, b);
+}

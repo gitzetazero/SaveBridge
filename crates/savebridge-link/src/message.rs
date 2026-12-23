@@ -86,7 +86,8 @@ impl Listing {
     }
 }
 
-pub(crate) fn is_local(path: &str) -> bool {
+/// True for a file that belongs to one device, not to the save.
+pub fn is_local(path: &str) -> bool {
     LOCAL_FILES.iter().any(|l| l.eq_ignore_ascii_case(path))
 }
 
@@ -107,6 +108,31 @@ pub enum Request {
         new: Listing,
     },
     Commit,
+    /// For the console's screen only. Answered with `Ready`.
+    Tell {
+        id: SaveId,
+        told: Told,
+    },
+}
+
+/// How a synchronization left a game, seen from the console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Told {
+    /// The saves could not be compared.
+    Unknown,
+    InSync,
+    /// The console got the PC's save.
+    Received,
+    /// The PC got the console's save.
+    Sent,
+    /// Both sides have progress, and the PC asks which to use.
+    Ask,
+    EmulatorOpen,
+    GameOpen,
+    /// The game has to be opened once.
+    CreateSave,
+    TooBig,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

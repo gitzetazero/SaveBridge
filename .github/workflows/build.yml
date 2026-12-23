@@ -1,0 +1,91 @@
+# Compiles what people download. Used for every change and for each release.
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  DEVKIT: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+jobs:
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # The program then needs no Visual C++ files on the user's PC.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Build
+        run: cargo build --locked --release -p savebridge-pc --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SaveBridge-Windows
+          path: target/x86_64-pc-windows-msvc/release/SaveBridge.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  switch:
+    name: Switch app and background agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            switch/native/target
+          key: switch-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('switch/native/Cargo.lock') }}
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-none --no-self-update
+      # Static library only: LTO then rebuilds the precompiled core as relocatable code.
+      - name: Build the Rust code of the agent
+        working-directory: switch/native
+        env:
+          RUSTFLAGS: -C relocation-model=pic
+        run: |
+          cargo rustc --locked --release --lib --crate-type staticlib --target aarch64-unknown-none
+          mkdir -p lib && cp target/aarch64-unknown-none/release/libsavebridge.a lib/module.a
+      - name: Build the background agent
+        run: docker run --rm -v "$PWD:/src" -w /src/switch/module "$DEVKIT" make
+      - name: Build the Rust code of the app
+        working-directory: switch/native
+        env:
+          RUSTFLAGS: -C relocation-model=pic
+        run: |
+          cargo rustc --locked --release --lib --crate-type staticlib --target aarch64-unknown-none --features app
+          cp target/aarch64-unknown-none/release/libsavebridge.a lib/app.a
+      - name: Build the app
+        run: docker run --rm -v "$PWD:/src" -w /src/switch/app "$DEVKIT" make
+      - name: Collect the files
+        run: |
+          module=out/atmosphere/contents/4200000000005B10
+          mkdir -p out/switch "$module/flags"
+          cp switch/app/SaveBridge.nro out/switch/
+          cp switch/module/exefs.nsp switch/module/toolbox.json "$module/"
+          touch "$module/flags/boot2.flag"
+          cd out && zip -r ../SaveBridge-Switch.zip . && ls -lR
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SaveBridge-Switch
+          path: SaveBridge-Switch.zip
+          if-no-files-found: error
+          retention-days: 30

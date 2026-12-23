@@ -1,0 +1,17 @@
+[package]
+name = "savebridge-console"
+version = "0.1.0"
+edition = "2024"
+description = "SaveBridge's console side, without anything that needs a console"
+license = "MIT"
+repository = "https://github.com/gitzetazero/SaveBridge"
+publish = false
+
+[dependencies]
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+savebridge-link = { path = "../savebridge-link", default-features = false }
+serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
+sha2 = { version = "0.11.3", default-features = false }
+
+[dev-dependencies]
+savebridge-sync = { path = "../savebridge-sync" }

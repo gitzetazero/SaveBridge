@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use common::{identity, rng};
 use savebridge_link::{
     Agent, Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, Mode,
-    Refusal, Request, Response, SaveId, SaveInfo, Session, VERSION, fake,
+    Refusal, Request, Response, SaveId, SaveInfo, Session, Told, VERSION, fake,
     fake::{FakeSwitch, ReplaceFault, Served},
     fits,
 };
@@ -482,4 +482,19 @@ fn failed_replace_keeps_the_old_save() {
     let r = replace(&mut s.connect(), before, &[("a", b"new")]);
     assert_eq!(r, refused(Refusal::Storage(2)));
     assert_eq!(s.fingerprint(), before);
+}
+
+#[test]
+fn only_enabled_games_can_be_told_about() {
+    let s = setup();
+    let mut c = s.connect_as(&s.pc).unwrap();
+    let mut tell = |id| {
+        let told = Told::InSync;
+        c.send(&Request::Tell { id, told }).unwrap();
+        c.recv::<Response>().unwrap()
+    };
+    assert_eq!(tell(OTHER), Response::Refused(Refusal::NotEnabled));
+    assert_eq!(tell(GAME), Response::Ready);
+    assert_eq!(s.switch.told(&OTHER), None);
+    assert_eq!(s.switch.told(&GAME), Some(Told::InSync));
 }

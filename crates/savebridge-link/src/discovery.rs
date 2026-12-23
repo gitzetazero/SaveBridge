@@ -23,6 +23,14 @@ pub fn answer(query: &[u8], own: &Key) -> Option<Vec<u8>> {
     Some([ANSWER, &nonce, &Sha256::digest(own)[..8]].concat())
 }
 
+/// An answer to our query from any console.
+pub fn is_answer(message: &[u8], nonce: [u8; 8]) -> bool {
+    message.len() == ANSWER.len() + 16
+        && message
+            .strip_prefix(ANSWER)
+            .is_some_and(|rest| rest.starts_with(&nonce))
+}
+
 pub fn matches(message: &[u8], nonce: [u8; 8], console: &Key) -> bool {
     answer(&query(nonce), console).is_some_and(|expected| expected == message)
 }

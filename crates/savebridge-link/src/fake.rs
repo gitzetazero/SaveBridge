@@ -11,7 +11,9 @@ use std::{
     vec::Vec,
 };
 
-use crate::{Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo, message::is_local};
+use crate::{
+    Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo, Told, message::is_local,
+};
 
 const MB: u64 = 1 << 20;
 
@@ -46,6 +48,8 @@ struct Inner {
     /// Listings to let pass, and what happens right after the next one.
     on_listing: Option<(usize, Action)>,
     reads: usize,
+    told: BTreeMap<SaveId, Told>,
+    progress: Vec<(u64, u64)>,
     /// Never reused, so a commit number never comes back.
     commits: u64,
 }
@@ -150,6 +154,15 @@ impl FakeSwitch {
         self.inner().peer
     }
 
+    pub fn told(&self, id: &SaveId) -> Option<Told> {
+        self.inner().told.get(id).copied()
+    }
+
+    /// Bytes received and total, for every step.
+    pub fn progress(&self) -> Vec<(u64, u64)> {
+        self.inner().progress.clone()
+    }
+
     /// Times a file was read, to check that nothing is read needlessly.
     pub fn reads(&self) -> usize {
         self.inner().reads
@@ -164,12 +177,20 @@ fn list(files: &Files, dirs: &[String]) -> Listing {
 }
 
 impl Console for FakeSwitch {
+    fn told(&mut self, id: &SaveId, told: Told) {
+        self.inner().told.insert(*id, told);
+    }
+
+    fn progress(&mut self, _: &SaveId, done: u64, total: u64) {
+        self.inner().progress.push((done, total));
+    }
+
     fn now_ms(&self) -> u64 {
         self.inner().now_ms
     }
 
-    fn save_peer(&mut self, peer: Option<&Key>) -> Result<(), Refusal> {
-        self.inner().peer = peer.copied();
+    fn save_peer(&mut self, peer: Option<(&Key, &str)>) -> Result<(), Refusal> {
+        self.inner().peer = peer.map(|(key, _)| *key);
         Ok(())
     }
 

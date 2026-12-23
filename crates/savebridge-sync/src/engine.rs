@@ -15,9 +15,15 @@ use savebridge_core::{
     receive_titles_checked, recover_if,
     transaction::Check,
 };
-use savebridge_link::{Fingerprint, LinkError, Listing, Refusal, SaveId, SaveInfo, fits};
+use savebridge_link::{
+    Fingerprint, Key, LinkError, Listing, Refusal, SaveId, SaveInfo, Told, fits,
+};
+use sha2::{Digest, Sha256};
 
-use crate::{Choice, Client, Decision, Side, State, SyncError, decide, folder_listing, state};
+use crate::{
+    Choice, Client, Decision, Side, State, SyncError, decide, folder_listing,
+    state::{self, GameState},
+};
 
 /// The same game on both devices.
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +81,8 @@ pub enum Outcome {
     Waiting(Wait),
     /// The game must be opened once on the console to create its save.
     CreateOnConsole,
+    /// The console has saves of this game, but none of the linked user.
+    OtherUser,
     TooBig,
     Failed(String),
 }
@@ -88,6 +96,14 @@ pub struct Report {
     /// Saves that recovering an interrupted restore moved to the history, and
     /// that may have newer progress. The user should know.
     pub set_aside: Vec<PathBuf>,
+}
+
+/// What [`Engine::restore`] did. The save is unchanged unless it is `Done`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    Done,
+    EmulatorOpen,
+    Changed,
 }
 
 pub struct Engine {
@@ -161,6 +177,52 @@ impl Engine {
         Ok(list_versions(&folder)?)
     }
 
+    /// Puts an earlier save of either side back on the PC and keeps the current
+    /// one in the history. The next synchronization takes it to the console.
+    pub fn restore(&mut self, id: &SaveId, version: &Path) -> Result<Restored, SyncError> {
+        let link = self.link(id)?.clone();
+        let mut known = self.versions(id, Side::Pc)?;
+        known.extend(self.versions(id, Side::Switch)?);
+        if !known.iter().any(|v| v.path == version) {
+            return Err(SyncError::State("unknown version".into()));
+        }
+        let wanted = folder_listing(version)?.fingerprint();
+        if wanted.is_none() {
+            return Err(SyncError::State("that version has no files".into()));
+        }
+        let own = [std::path::absolute(&link.pc_folder)?];
+        match blocked(&self.recover()?, &own) {
+            None => {}
+            Some(EMULATOR_OPEN) => return Ok(Restored::EmulatorOpen),
+            Some(_) => return Err(SyncError::State("a restore is unfinished".into())),
+        }
+        if (self.emulator_open)() {
+            return Ok(Restored::EmulatorOpen);
+        }
+        let before = self.state.get(id);
+        let mut game = before;
+        // It was about the save that is being replaced.
+        game.choice = None;
+        // Otherwise the console's newer save would silently replace this one.
+        if game.shared == wanted {
+            game.shared = None;
+        }
+        self.state.set(id, game)?;
+        let pc = folder_listing(&link.pc_folder)?.fingerprint();
+        if pc == wanted {
+            return Ok(Restored::Done);
+        }
+        let done = self.install_on_pc(&link, version, pc, VersionKind::Previous)?;
+        if done.is_some() {
+            self.state.set(id, before)?;
+        }
+        Ok(match done {
+            None => Restored::Done,
+            Some(Wait::Changed) => Restored::Changed,
+            Some(Wait::EmulatorOpen | Wait::GameOpen) => Restored::EmulatorOpen,
+        })
+    }
+
     fn link(&self, id: &SaveId) -> Result<&Link, SyncError> {
         let found = self.links.iter().find(|l| l.id() == *id);
         found.ok_or_else(|| SyncError::State("unknown game".into()))
@@ -177,6 +239,17 @@ impl Engine {
         let mut report = Report::default();
         if let Err(e) = self.sync_all(client, &mut report.outcomes) {
             report.error = Some(e);
+        } else {
+            for (id, outcome) in &report.outcomes {
+                // The saves are already right: this is only for its screen.
+                match client.tell(id, told(outcome)) {
+                    Ok(()) | Err(SyncError::Link(LinkError::Refused(_))) => {}
+                    Err(e) => {
+                        report.error = Some(e);
+                        break;
+                    }
+                }
+            }
         }
         report.set_aside = std::mem::take(&mut self.set_aside);
         report
@@ -195,18 +268,7 @@ impl Engine {
                 std::path::absolute(&link.pc_folder)?,
                 std::path::absolute(self.mirror(&id))?,
             ];
-            // Until it is repaired, that folder may not hold the real save.
-            let blocked = recoveries
-                .iter()
-                .filter(|r| {
-                    r.destinations.is_empty() || r.destinations.iter().any(|d| own.contains(d))
-                })
-                .find_map(|r| match &r.outcome {
-                    RecoveryOutcome::Pending(why) => Some(Outcome::Failed(why.clone())),
-                    RecoveryOutcome::Postponed => Some(EMULATOR_OPEN),
-                    RecoveryOutcome::RolledBack | RecoveryOutcome::Completed => None,
-                });
-            let result = match blocked {
+            let result = match blocked(&recoveries, &own) {
                 Some(outcome) => Ok(outcome),
                 None => self.sync_game(client, &link, &saves),
             };
@@ -239,11 +301,21 @@ impl Engine {
         let pc_listing = folder_listing(&link.pc_folder)?;
         let pc = pc_listing.fingerprint();
         let Some(info) = saves.iter().find(|s| s.id == id) else {
+            let other = saves.iter().any(|s| s.id.title == id.title);
             return Ok(match pc {
+                _ if other => Outcome::OtherUser,
                 None => Outcome::Nothing,
                 Some(_) => Outcome::CreateOnConsole,
             });
         };
+        let pair = Some(pair_of(&client.console(), &link.pc_folder)?);
+        if self.state.get(&id).pair != pair {
+            let new = GameState {
+                pair,
+                ..GameState::default()
+            };
+            self.state.set(&id, new)?;
+        }
         let switch = self.refresh_mirror(client, info)?;
 
         let mut game = self.state.get(&id);
@@ -294,32 +366,9 @@ impl Engine {
                     Some(_) => VersionKind::Conflict,
                     None => VersionKind::Previous,
                 };
-                // Someone can play while the files are being copied, so the save
-                // is checked once it is out of the emulator's reach.
-                let mut wait = None;
-                let mut check = |replaced: Option<&Path>| {
-                    let now = match replaced {
-                        Some(folder) => inventory_fingerprint(folder)?,
-                        None => None,
-                    };
-                    if now != pc {
-                        wait = Some(Wait::Changed);
-                    } else if (self.emulator_open)() {
-                        wait = Some(Wait::EmulatorOpen);
-                    }
-                    match wait {
-                        Some(_) => Err(Error::Transaction("the PC save is in use".into())),
-                        None => Ok(()),
-                    }
-                };
                 let from = self.mirror(&id);
-                let result = self.install(&id, &from, &link.pc_folder, keep, &mut check);
-                match (result, wait) {
-                    // Any other error means that it could not be put back.
-                    (Err(SyncError::Core(Error::Transaction(_))), Some(wait)) => {
-                        return Ok(Outcome::Waiting(wait));
-                    }
-                    (result, _) => result?,
+                if let Some(wait) = self.install_on_pc(link, &from, pc, keep)? {
+                    return Ok(Outcome::Waiting(wait));
                 }
                 game.switch = self.state.get(&id).switch;
                 game.shared = switch;
@@ -383,6 +432,40 @@ impl Engine {
         self.install(id, from, &mirror, keep, &mut |_| Ok(()))
     }
 
+    /// Replaces the PC save if it is still `pc`. Returns why it could not.
+    fn install_on_pc(
+        &self,
+        link: &Link,
+        from: &Path,
+        pc: Option<Fingerprint>,
+        keep: VersionKind,
+    ) -> Result<Option<Wait>, SyncError> {
+        // Someone can play while the files are being copied, so the save is
+        // checked once it is out of the emulator's reach.
+        let mut wait = None;
+        let mut check = |replaced: Option<&Path>| {
+            let now = match replaced {
+                Some(folder) => inventory_fingerprint(folder)?,
+                None => None,
+            };
+            if now != pc {
+                wait = Some(Wait::Changed);
+            } else if (self.emulator_open)() {
+                wait = Some(Wait::EmulatorOpen);
+            }
+            match wait {
+                Some(_) => Err(Error::Transaction("the PC save is in use".into())),
+                None => Ok(()),
+            }
+        };
+        let result = self.install(&link.id(), from, &link.pc_folder, keep, &mut check);
+        match (result, wait) {
+            // Any other error means that it could not be put back.
+            (Err(SyncError::Core(Error::Transaction(_))), Some(wait)) => Ok(Some(wait)),
+            (result, _) => result.map(|()| None),
+        }
+    }
+
     /// Replaces the save in `to`, whole or not at all.
     fn install(
         &self,
@@ -420,6 +503,42 @@ impl Engine {
         fs::create_dir_all(&path)?;
         Ok(path)
     }
+}
+
+fn told(outcome: &Outcome) -> Told {
+    match outcome {
+        Outcome::Nothing | Outcome::OtherUser | Outcome::Waiting(Wait::Changed) => Told::Unknown,
+        Outcome::InSync => Told::InSync,
+        Outcome::Moved { to: Side::Switch } => Told::Received,
+        Outcome::Moved { to: Side::Pc } => Told::Sent,
+        Outcome::Ask { .. } => Told::Ask,
+        Outcome::Waiting(Wait::EmulatorOpen) => Told::EmulatorOpen,
+        Outcome::Waiting(Wait::GameOpen) => Told::GameOpen,
+        Outcome::CreateOnConsole => Told::CreateSave,
+        Outcome::TooBig => Told::TooBig,
+        Outcome::Failed(_) => Told::Failed,
+    }
+}
+
+fn pair_of(console: &Key, folder: &Path) -> Result<[u8; 32], SyncError> {
+    let folder = std::path::absolute(folder)?;
+    let mut hash = Sha256::new();
+    hash.update(console);
+    hash.update(folder.as_os_str().to_ascii_lowercase().as_encoded_bytes());
+    Ok(hash.finalize().into())
+}
+
+/// Why the saves in `folders` cannot be used yet, if a restore is unfinished.
+/// Until it is repaired, a folder may not hold the real save.
+fn blocked(recoveries: &[Recovery], folders: &[PathBuf]) -> Option<Outcome> {
+    recoveries
+        .iter()
+        .filter(|r| r.destinations.is_empty() || r.destinations.iter().any(|d| folders.contains(d)))
+        .find_map(|r| match &r.outcome {
+            RecoveryOutcome::Pending(why) => Some(Outcome::Failed(why.clone())),
+            RecoveryOutcome::Postponed => Some(EMULATOR_OPEN),
+            RecoveryOutcome::RolledBack | RecoveryOutcome::Completed => None,
+        })
 }
 
 fn inventory_fingerprint(folder: &Path) -> Result<Option<Fingerprint>, Error> {

@@ -53,9 +53,14 @@ fn local_addresses() -> Vec<IpAddr> {
     found
 }
 
-/// Asks from each local address and returns where `console` answers from.
-/// Addresses that cannot be used are skipped.
-pub fn search(local: &[IpAddr], to: (&str, u16), console: &Key, rounds: u32) -> Option<IpAddr> {
+/// Asks from each local address. Calls `seen` with every answer to this search
+/// until it returns `true`. Addresses that cannot be used are skipped.
+fn ask(
+    local: &[IpAddr],
+    to: (&str, u16),
+    rounds: u32,
+    mut seen: impl FnMut(&[u8], [u8; 8], IpAddr) -> bool,
+) {
     let mut nonce = [0; 8];
     random(&mut nonce);
     let query = discovery::query(nonce);
@@ -81,14 +86,44 @@ pub fn search(local: &[IpAddr], to: (&str, u16), console: &Key, rounds: u32) -> 
                     break;
                 }
                 if let Ok((n, from)) = s.recv_from(&mut buf)
-                    && discovery::matches(&buf[..n], nonce, console)
+                    && seen(&buf[..n], nonce, from.ip())
                 {
-                    return Some(from.ip());
+                    return;
                 }
             }
         }
     }
-    None
+}
+
+/// Returns where `console` answers from.
+pub fn search(local: &[IpAddr], to: (&str, u16), console: &Key, rounds: u32) -> Option<IpAddr> {
+    let mut found = None;
+    ask(local, to, rounds, |message, nonce, from| {
+        if discovery::matches(message, nonce, console) {
+            found = Some(from);
+        }
+        found.is_some()
+    });
+    found
+}
+
+/// Returns where any console answers from. It always takes every round.
+pub fn search_any(local: &[IpAddr], to: (&str, u16), rounds: u32) -> Vec<IpAddr> {
+    let mut found = Vec::new();
+    ask(local, to, rounds, |message, nonce, from| {
+        if discovery::is_answer(message, nonce) && !found.contains(&from) {
+            found.push(from);
+        }
+        false
+    });
+    found
+}
+
+/// Looks for consoles to pair with. An answer proves nothing: only the code
+/// does.
+pub fn discover() -> Vec<IpAddr> {
+    let everyone = ("255.255.255.255", discovery::UDP_PORT);
+    search_any(&local_addresses(), everyone, 3)
 }
 
 /// Looks for the paired console through every network adapter.
