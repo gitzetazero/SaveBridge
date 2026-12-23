@@ -621,11 +621,11 @@ fn fits_counts_blocks() {
         journal,
         received: None,
     };
-    // Two files of one and two blocks plus one each, one folder, 64 in reserve.
+    // Two files of one and two blocks plus one each, one folder, 4 in reserve.
     let mut l = listing(&[("a", b"1"), ("b", b"")]);
     l.files[1].size = BLOCK + 1;
     l.dirs = vec!["d".into()];
-    let need = (2 + 3 + 1 + 64) * BLOCK;
+    let need = (2 + 3 + 1 + 4) * BLOCK;
     assert!(fits(&l, &info(need, need)));
     assert!(!fits(&l, &info(need - 1, need)));
     assert!(!fits(&l, &info(need, need - 1)));

@@ -43,6 +43,8 @@ pub struct Inner {
     pub cut_at: Option<usize>,
     /// Bytes that the card still takes.
     pub room: Option<usize>,
+    /// Bytes that a save still takes before its commit.
+    pub journal: Option<usize>,
     /// The game starts when this operation comes.
     pub play_at: Option<usize>,
     pub boards: Vec<Board>,
@@ -242,6 +244,9 @@ impl Platform for Sim {
         let mut i = self.inner();
         if let (Root::Card, Some(room)) = (root, i.room) {
             i.room = Some(room.checked_sub(data.len()).ok_or(FULL)?);
+        }
+        if let (Root::Save, Some(room)) = (root, i.journal) {
+            i.journal = Some(room.checked_sub(data.len()).ok_or(FULL)?);
         }
         let file = i.tree(root, true)?.get_mut(path).ok_or(0x202u32)?;
         let file = file.as_mut().ok_or(0x202u32)?;

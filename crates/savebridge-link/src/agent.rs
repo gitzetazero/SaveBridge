@@ -11,8 +11,10 @@ use crate::{
 const PAIRING_MS: u64 = 120_000;
 const MAX_PATH: usize = 240;
 const BLOCK: u64 = 16 * 1024;
-/// Blocks kept free for the filesystem's own data.
-const RESERVED_BLOCKS: u64 = 64;
+/// For the tables of files and folders. The rest of the console's own data is
+/// stored apart. If it is not enough, writing fails before the commit and the
+/// save stays as it was.
+const RESERVED_BLOCKS: u64 = 4;
 
 /// What the agent needs from the console.
 pub trait Console {

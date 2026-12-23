@@ -131,42 +131,21 @@ fn files_of_the_console_stay_there() {
     assert_eq!(now["/.nx_save_meta.bin"], Some(b"m".to_vec()));
 }
 
-// In several tests, so that they run at the same time.
 #[test]
 fn a_power_cut_while_receiving_leaves_a_whole_save() {
-    cut_at_every_moment(true, 0);
-}
-
-#[test]
-fn a_power_cut_while_receiving_leaves_a_whole_save_2() {
-    cut_at_every_moment(true, 1);
-}
-
-#[test]
-fn a_power_cut_while_receiving_leaves_a_whole_save_3() {
-    cut_at_every_moment(true, 2);
+    in_parts(|first| cut_at_every_moment(true, first));
 }
 
 #[test]
 fn a_power_cut_while_sending_leaves_a_whole_save() {
-    cut_at_every_moment(false, 0);
+    in_parts(|first| cut_at_every_moment(false, first));
 }
 
-#[test]
-fn a_power_cut_while_sending_leaves_a_whole_save_2() {
-    cut_at_every_moment(false, 1);
-}
-
-#[test]
-fn a_power_cut_while_sending_leaves_a_whole_save_3() {
-    cut_at_every_moment(false, 2);
-}
-
-/// One of every three moments, from `first`.
+/// One of every `PARTS` moments, from `first`.
 fn cut_at_every_moment(to_switch: bool, first: usize) {
     {
         let mut cuts = 0;
-        for n in (first..).step_by(3) {
+        for n in (first..).step_by(PARTS) {
             let s = setup();
             if to_switch {
                 s.play_pc(1)
@@ -198,9 +177,30 @@ fn cut_at_every_moment(to_switch: bool, first: usize) {
 }
 
 #[test]
-fn a_game_that_opens_meanwhile_soon_gets_its_save() {
-    for to_switch in [true, false] {
-        for n in 0.. {
+fn a_game_that_opens_while_receiving_soon_gets_its_save() {
+    in_parts(|first| opens_at_every_moment(true, first));
+}
+
+#[test]
+fn a_game_that_opens_while_sending_soon_gets_its_save() {
+    in_parts(|first| opens_at_every_moment(false, first));
+}
+
+/// Runs the parts of a long test at the same time.
+fn in_parts(part: fn(usize)) {
+    std::thread::scope(|s| {
+        for first in 0..PARTS {
+            s.spawn(move || part(first));
+        }
+    });
+}
+
+const PARTS: usize = 3;
+
+/// One of every `PARTS` moments, from `first`.
+fn opens_at_every_moment(to_switch: bool, first: usize) {
+    {
+        for n in (first..).step_by(PARTS) {
             let s = setup();
             if to_switch {
                 s.play_pc(1);
@@ -222,7 +222,11 @@ fn a_game_that_opens_meanwhile_soon_gets_its_save() {
 
 #[test]
 fn a_game_that_opens_meanwhile_keeps_its_save() {
-    for n in 0.. {
+    in_parts(keeps_at_every_moment);
+}
+
+fn keeps_at_every_moment(first: usize) {
+    for n in (first..).step_by(PARTS) {
         let s = setup();
         s.play_pc(1);
         s.sim.restart();
@@ -281,6 +285,20 @@ fn a_full_card_changes_nothing() {
     assert!(matches!(end, Outcome::Failed(_)), "{end:?}");
     assert!(s.switch_has(0) && s.pc_has(1));
     s.sim.inner().room = None;
+    assert_eq!(s.sync(), Outcome::Moved { to: Side::Switch });
+}
+
+/// When the estimate of what fits was too good.
+#[test]
+fn a_save_that_does_not_fit_after_all_changes_nothing() {
+    let s = setup();
+    s.play_pc(1);
+    s.sim.inner().journal = Some(100_000);
+    let end = s.sync();
+    assert!(matches!(end, Outcome::Failed(_)), "{end:?}");
+    assert!(s.switch_has(0) && s.pc_has(1));
+    assert!(!s.sim.is_mounted());
+    s.sim.inner().journal = None;
     assert_eq!(s.sync(), Outcome::Moved { to: Side::Switch });
 }
 

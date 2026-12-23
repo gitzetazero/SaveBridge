@@ -1,17 +1,27 @@
 //! The window. It shows a [`View`] and returns what the user asks for.
 
-use std::net::IpAddr;
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Color32, ComboBox, Frame, Label, Layout, Margin, Modal,
-    Panel, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
+    self, Align, Button, CentralPanel, Color32, ColorImage, Frame, Label, Layout, Margin, Modal,
+    Panel, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, vec2,
 };
 use savebridge_link::SaveId;
-use savebridge_sync::{GAMES, Side};
+use savebridge_sync::Side;
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+};
 
 use crate::{
-    config::GameLink,
-    fritchii::Profile,
+    adding::{Adding, choose_emulator},
+    emulator::{Emulator, Kind, Problem},
+    library::Library,
     text::Lang,
     theme::{Palette, bold, palette},
     worker::{Command, GameView, Message, Phase, Status, VersionView, View},
@@ -20,14 +30,15 @@ use crate::{
 #[derive(Debug, Clone)]
 pub enum Action {
     Send(Command),
-    PickEmulator,
+    PickEmulator(Kind),
     Autostart(bool),
 }
 
 /// What the window needs besides the worker's view.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
-    pub profiles: Vec<Profile>,
+    /// `%APPDATA%`, where some emulators keep their data.
+    pub appdata: Option<PathBuf>,
     pub autostart: bool,
     /// The simulated console's code, in the demo.
     pub demo: Option<String>,
@@ -44,7 +55,7 @@ enum Page {
 enum Confirm {
     Restore(SaveId, VersionView),
     Forget,
-    Remove(SaveId, &'static str),
+    Remove(SaveId, String),
 }
 
 pub struct Screen {
@@ -56,44 +67,124 @@ pub struct Screen {
     paired: bool,
     address: String,
     show_address: bool,
-    save: usize,
-    profile: usize,
+    adding: Adding,
+    /// The page that adds games was already in sight.
+    browsed: bool,
+    icons: Icons,
+    emulators: Option<Emulators>,
     confirm: Option<Confirm>,
 }
 
-struct Cx<'a> {
-    l: Lang,
-    p: &'static Palette,
-    view: &'a View,
-    extra: &'a Extra,
+/// If the emulators can be used. It is not asked to the disk in each frame.
+struct Emulators {
+    at: Instant,
+    all: Vec<Emulator>,
+    problems: Vec<(Kind, Problem)>,
+}
+
+/// Pictures that were already read. `None` if there was a problem.
+type Icons = HashMap<PathBuf, Option<TextureHandle>>;
+
+pub(crate) struct Cx<'a> {
+    pub l: Lang,
+    pub p: &'static Palette,
+    pub view: &'a View,
+    pub extra: &'a Extra,
+    problems: Vec<(Kind, Problem)>,
+    icons: Icons,
+    /// Only one for each frame, because reading takes a while.
+    may_read: bool,
     out: Vec<Action>,
 }
 
 impl Cx<'_> {
-    fn send(&mut self, c: Command) {
+    pub fn send(&mut self, c: Command) {
         self.out.push(Action::Send(c));
     }
 
-    fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.view.phase.is_live()
     }
 
-    /// Saves on the console that are not synchronized yet.
-    fn addable(&self) -> Vec<SaveId> {
-        let on = |id: &SaveId| self.view.config.games.iter().any(|g| g.title == id.title);
-        let all = self.view.available.iter().copied();
-        all.filter(|id| !on(id)).collect()
+    pub fn pick_emulator(&mut self, kind: Kind) {
+        self.out.push(Action::PickEmulator(kind));
+    }
+
+    /// Why an emulator that was chosen cannot be used.
+    pub fn problem(&self, kind: Kind) -> Option<Problem> {
+        let mut problems = self.problems.iter();
+        problems.find(|p| p.0 == kind).map(|p| p.1)
+    }
+
+    /// True if there is an emulator to use.
+    fn has_emulator(&self) -> bool {
+        let known = |k: &Kind| self.view.config.emulator(*k).is_some();
+        let mut known = Kind::ALL.into_iter().filter(known);
+        known.any(|k| self.problem(k).is_none())
+    }
+
+    /// The picture of a game, or an empty space.
+    pub fn icon(&mut self, ui: &mut Ui, title: u64, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+        let texture = self.texture(ui, &self.view.library, title);
+        match texture {
+            Some(texture) => egui::Image::new((texture, rect.size()))
+                .corner_radius(5.0)
+                .paint_at(ui, rect),
+            None => {
+                ui.painter().rect_filled(rect, 5.0, self.p.line);
+            }
+        }
+    }
+
+    fn texture(&mut self, ui: &Ui, library: &Library, title: u64) -> Option<egui::TextureId> {
+        let path = library.icon(title)?;
+        if !self.icons.contains_key(&path) {
+            if !std::mem::take(&mut self.may_read) {
+                ui.ctx().request_repaint();
+                return None;
+            }
+            let load = |image| {
+                let name = format!("{title:016X}");
+                ui.ctx().load_texture(name, image, TextureOptions::LINEAR)
+            };
+            let texture = read_icon(&path).map(load);
+            self.icons.insert(path.clone(), texture);
+        }
+        self.icons[&path].as_ref().map(TextureHandle::id)
     }
 }
 
-fn game_name(title: u64) -> &'static str {
-    GAMES
-        .iter()
-        .find(|g| g.switch_title == title)
-        .map_or("?", |g| g.name)
+/// A smaller copy of a picture, enough for the sizes in the window.
+fn read_icon(path: &Path) -> Option<ColorImage> {
+    const SIDE: usize = 128;
+    let data = std::fs::read(path).ok()?;
+    let options = DecoderOptions::default()
+        .set_max_width(1024)
+        .set_max_height(1024)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data[..]), options);
+    let rgb = decoder.decode().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if width == 0 || height == 0 || rgb.len() != width * height * 3 {
+        return None;
+    }
+    let step = (width.min(height) / SIDE).max(1);
+    let (w, h) = (width / step, height / step);
+    let mut small = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3 {
+                let at = |i| ((y * step + i / step) * width + x * step + i % step) * 3 + c;
+                let sum: usize = (0..step * step).map(|i| usize::from(rgb[at(i)])).sum();
+                small.push((sum / (step * step)) as u8);
+            }
+        }
+    }
+    Some(ColorImage::from_rgb([w, h], &small))
 }
 
-fn primary(ui: &mut Ui, p: &Palette, text: &str, on: bool) -> bool {
+pub(crate) fn primary(ui: &mut Ui, p: &Palette, text: &str, on: bool) -> bool {
     let label = RichText::new(text).color(p.on_accent).family(bold());
     let button = Button::new(label)
         .fill(p.accent)
@@ -107,12 +198,34 @@ fn primary(ui: &mut Ui, p: &Palette, text: &str, on: bool) -> bool {
     r.clicked()
 }
 
-fn muted(ui: &mut Ui, p: &Palette, text: impl Into<String>) {
+pub(crate) fn muted(ui: &mut Ui, p: &Palette, text: impl Into<String>) {
     ui.add(Label::new(RichText::new(text).color(p.muted)).wrap());
+}
+
+pub(crate) fn bold_title(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).size(19.0).family(bold())).wrap());
 }
 
 fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(16.0).family(bold()));
+}
+
+/// `text`, or as much of it as fits in one line.
+fn shorten(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> String {
+    let fits = |s: &str| {
+        let line = ui
+            .painter()
+            .layout_no_wrap(s.into(), font.clone(), Color32::WHITE);
+        line.size().x <= width
+    };
+    if fits(text) {
+        return text.into();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let cut = |i: usize| format!("{}…", text[..ends[i]].trim_end());
+    let count = (0..ends.len()).collect::<Vec<_>>();
+    let count = count.partition_point(|i| fits(&cut(*i)));
+    cut(count.saturating_sub(1))
 }
 
 fn dot(ui: &mut Ui, color: Color32) {
@@ -130,8 +243,10 @@ impl Screen {
             paired: false,
             address: String::new(),
             show_address: false,
-            save: 0,
-            profile: 0,
+            adding: Adding::default(),
+            browsed: false,
+            icons: Icons::new(),
+            emulators: None,
             confirm: None,
         }
     }
@@ -142,6 +257,9 @@ impl Screen {
             p: palette(ui.visuals().dark_mode),
             view,
             extra,
+            problems: self.problems(view, extra),
+            icons: std::mem::take(&mut self.icons),
+            may_read: true,
             out: Vec::new(),
         };
         let paired = matches!(view.message, Some(Message::Paired(_)));
@@ -168,7 +286,26 @@ impl Screen {
             });
         });
         self.confirm(ui, &mut cx);
+        self.icons = cx.icons;
         cx.out
+    }
+
+    fn problems(&mut self, view: &View, extra: &Extra) -> Vec<(Kind, Problem)> {
+        let all = &view.config.emulators;
+        let fresh = |e: &Emulators| e.at.elapsed() < Duration::from_secs(3) && e.all == *all;
+        if !self.emulators.as_ref().is_some_and(fresh) {
+            let problem = |e: &Emulator| {
+                let places = e.places(extra.appdata.as_deref());
+                Some((e.kind, places.err()?))
+            };
+            self.emulators = Some(Emulators {
+                at: Instant::now(),
+                all: all.clone(),
+                problems: all.iter().filter_map(problem).collect(),
+            });
+        }
+        let known = self.emulators.as_ref().map(|e| e.problems.clone());
+        known.unwrap_or_default()
     }
 
     fn side(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -188,7 +325,7 @@ impl Screen {
                     cx.send(Command::Check);
                 }
                 let settings = l.pick("Ajustes", "Settings");
-                if self.entry(ui, cx, settings, None, self.page == Page::Settings) {
+                if self.entry(ui, cx, None, settings, None, self.page == Page::Settings) {
                     self.page = Page::Settings;
                 }
             });
@@ -198,19 +335,18 @@ impl Screen {
                 let asks = matches!(g.status, Status::Ask { .. });
                 let color = if asks { cx.p.amber } else { cx.p.muted };
                 let status = l.short_status(&g.status, cx.live());
-                if self.entry(ui, cx, g.name, Some((status, color)), on) {
+                if self.entry(ui, cx, Some(g.id.title), &g.name, Some((status, color)), on) {
                     (self.page, self.selected) = (Page::Game, i);
                 }
             }
             // While something is missing, its page is the only one.
-            let setup = cx.view.config.console.is_none() || cx.view.config.emulator.is_none();
+            let setup = cx.view.config.console.is_none() || !cx.has_emulator();
             let (name, page) = match cx.view.games.is_empty() {
                 true if setup => (l.pick("Empezar", "Get started"), Page::Game),
-                true => (l.pick("Añadir juego", "Add game"), Page::Game),
-                false => (l.pick("Añadir juego", "Add game"), Page::Add),
+                true => (l.pick("Añadir juegos", "Add games"), Page::Game),
+                false => (l.pick("Añadir juegos", "Add games"), Page::Add),
             };
-            let wanted = cx.view.games.is_empty() || !cx.addable().is_empty();
-            if wanted && self.entry(ui, cx, name, None, self.page == page) {
+            if self.entry(ui, cx, None, name, None, self.page == page) {
                 self.page = page;
             }
         });
@@ -219,7 +355,8 @@ impl Screen {
     fn entry(
         &self,
         ui: &mut Ui,
-        cx: &Cx,
+        cx: &mut Cx,
+        game: Option<u64>,
         name: &str,
         status: Option<(&str, Color32)>,
         on: bool,
@@ -227,7 +364,10 @@ impl Screen {
         let mut text = egui::text::LayoutJob::default();
         let font = |size| egui::FontId::proportional(size);
         let part = |size, color| egui::TextFormat::simple(font(size), color);
-        text.append(name, 0.0, part(15.0, cx.p.text));
+        // The status has its own line, so only the name is cut.
+        let icon = if game.is_some() { 40.0 } else { 0.0 };
+        let name = shorten(ui, name, font(15.0), ui.available_width() - 32.0 - icon);
+        text.append(&name, 0.0, part(15.0, cx.p.text));
         if let Some((status, color)) = status {
             text.append("\n", 0.0, part(13.0, color));
             text.append(status, 0.0, part(13.0, color));
@@ -237,9 +377,16 @@ impl Screen {
             false => Color32::TRANSPARENT,
         };
         let width = ui.available_width();
-        let button = Button::selectable(on, text)
-            .fill(fill)
-            .min_size(vec2(width, 40.0));
+        let size = vec2(32.0, 32.0);
+        let icon = game.and_then(|t| cx.texture(ui, &cx.view.library, t));
+        let button = match icon {
+            Some(icon) => {
+                let icon = egui::Image::new((icon, size)).corner_radius(4.0);
+                Button::selectable(on, (icon, text))
+            }
+            None => Button::selectable(on, text),
+        };
+        let button = button.fill(fill).min_size(vec2(width, 40.0));
         ui.add(button).clicked()
     }
 
@@ -256,10 +403,19 @@ impl Screen {
             muted(ui, cx.p, format!("{what}{code}"));
             ui.add_space(8.0);
         }
-        let Some(message) = &cx.view.message else {
-            return;
-        };
-        let text = cx.l.message(message);
+        if let Some(message) = &cx.view.message {
+            self.note(ui, cx, &cx.l.message(message), Command::Dismiss);
+        }
+        if cx.view.set_aside {
+            self.note(ui, cx, cx.l.set_aside(), Command::DismissSetAside);
+        }
+        if cx.view.phase == Phase::Outdated {
+            ui.add(Label::new(cx.l.outdated()).wrap());
+            ui.add_space(14.0);
+        }
+    }
+
+    fn note(&self, ui: &mut Ui, cx: &mut Cx, text: &str, close: Command) {
         let frame = Frame::new()
             .stroke(Stroke::new(1.0, cx.p.line))
             .corner_radius(8.0)
@@ -269,7 +425,7 @@ impl Screen {
             ui.horizontal_wrapped(|ui| {
                 ui.label(text);
                 if ui.button(cx.l.pick("Cerrar", "Close")).clicked() {
-                    cx.send(Command::Dismiss);
+                    cx.send(close);
                 }
             });
         });
@@ -277,20 +433,31 @@ impl Screen {
     }
 
     fn body(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let mut adding = false;
         if self.page == Page::Settings {
+            self.browsed = false;
             return self.settings(ui, cx);
         }
         if cx.view.config.console.is_none() {
+            self.browsed = false;
             return self.pairing(ui, cx);
-        }
-        if cx.view.config.emulator.is_none() {
-            return self.emulator(ui, cx);
         }
         let view = cx.view;
         match view.games.get(self.selected) {
             Some(game) if self.page == Page::Game => self.game(ui, cx, game),
-            _ => self.add(ui, cx),
+            _ if !cx.has_emulator() => choose_emulator(ui, cx),
+            _ => {
+                adding = true;
+                if !self.browsed {
+                    cx.send(Command::Browse);
+                }
+                let first = cx.view.config.games.len();
+                if self.adding.show(ui, cx) {
+                    (self.page, self.selected) = (Page::Game, first);
+                }
+            }
         }
+        self.browsed = adding;
     }
 
     fn pairing(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -360,123 +527,9 @@ impl Screen {
         });
     }
 
-    fn emulator(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let l = cx.l;
-        ui.heading(l.pick("¿Dónde está Fritchii?", "Where is Fritchii?"));
-        muted(
-            ui,
-            cx.p,
-            l.pick(
-                "Elige la carpeta que contiene fritchii.exe. SaveBridge solo usa las partidas de los juegos que actives.",
-                "Choose the folder with fritchii.exe. SaveBridge only uses the saves of the games you turn on.",
-            ),
-        );
-        ui.add_space(12.0);
-        if primary(ui, cx.p, l.pick("Elegir carpeta", "Choose folder"), true) {
-            cx.out.push(Action::PickEmulator);
-        }
-    }
-
-    fn add(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let l = cx.l;
-        ui.heading(l.pick("Añade un juego", "Add a game"));
-        let saves = cx.addable();
-        if saves.is_empty() {
-            let why = match cx.live() {
-                true => l.pick(
-                    "La Switch no tiene ninguna partida de un juego compatible. Abre el juego allí una vez y actívalo en SaveBridge.",
-                    "The Switch has no save of a supported game. Open the game there once and turn it on in SaveBridge.",
-                ),
-                false => l.pick(
-                    "Enciende la Switch para ver sus juegos.",
-                    "Turn on the Switch to see its games.",
-                ),
-            };
-            return muted(ui, cx.p, why);
-        }
-        let profiles = &cx.extra.profiles;
-        if profiles.is_empty() {
-            let why = l.pick(
-                "Fritchii todavía no tiene ningún perfil con partidas. Abre un juego allí una vez.",
-                "Fritchii has no profile with saves yet. Open a game there once.",
-            );
-            return muted(ui, cx.p, why);
-        }
-        muted(
-            ui,
-            cx.p,
-            l.pick(
-                "Elige qué partida de la Switch corresponde a qué perfil de Fritchii.",
-                "Choose which Switch save goes with which Fritchii profile.",
-            ),
-        );
-        ui.add_space(12.0);
-        self.save = self.save.min(saves.len() - 1);
-        self.profile = self.profile.min(profiles.len() - 1);
-        let mut users: Vec<[u8; 16]> = cx.view.available.iter().map(|s| s.user).collect();
-        users.sort_unstable();
-        users.dedup();
-        let save_name = |s: &SaveId| {
-            let name = game_name(s.title);
-            let user = users.iter().position(|u| *u == s.user).unwrap_or(0) + 1;
-            match users.len() {
-                1 => name.to_string(),
-                _ => format!("{name} · {} {user}", l.pick("usuario", "user")),
-            }
-        };
-        let title = saves[self.save].title;
-        let profile_name = |i: usize| {
-            let p = &profiles[i];
-            let has = match p.games.contains(&title) {
-                true => l.pick("con partida", "with a save"),
-                false => l.pick("sin partida", "without a save"),
-            };
-            let start = &p.id[..4];
-            format!(
-                "{} {} · {start}… · {has}",
-                l.pick("Perfil", "Profile"),
-                i + 1
-            )
-        };
-        let label = ui.label(l.pick("Partida de la Switch", "Switch save"));
-        ComboBox::from_id_salt("save")
-            .width(360.0)
-            .selected_text(save_name(&saves[self.save]))
-            .show_ui(ui, |ui| {
-                for (i, s) in saves.iter().enumerate() {
-                    ui.selectable_value(&mut self.save, i, save_name(s));
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        let label = ui.label(l.pick("Perfil de Fritchii", "Fritchii profile"));
-        ComboBox::from_id_salt("profile")
-            .width(360.0)
-            .selected_text(profile_name(self.profile))
-            .show_ui(ui, |ui| {
-                for i in 0..profiles.len() {
-                    ui.selectable_value(&mut self.profile, i, profile_name(i));
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.add_space(8.0);
-        if primary(ui, cx.p, l.pick("Activar", "Turn on"), true) {
-            let mut games = cx.view.config.games.clone();
-            games.push(GameLink {
-                title,
-                user: saves[self.save].user,
-                profile: profiles[self.profile].id.clone(),
-            });
-            self.selected = games.len() - 1;
-            self.page = Page::Game;
-            cx.send(Command::SetGames(games));
-        }
-    }
-
     fn game(&mut self, ui: &mut Ui, cx: &mut Cx, game: &GameView) {
         let l = cx.l;
-        ui.heading(game.name);
+        ui.add(Label::new(RichText::new(&game.name).heading()).wrap());
         muted(ui, cx.p, l.status(game, cx.live()));
         if let Status::Ask {
             choice_for: (switch, pc),
@@ -595,14 +648,27 @@ impl Screen {
             cx.send(Command::SetNotify(on));
         }
         ui.add_space(16.0);
-        title(ui, "Fritchii");
-        match &cx.view.config.emulator {
-            Some(folder) => muted(ui, cx.p, folder.display().to_string()),
-            None => muted(ui, cx.p, l.pick("Sin elegir", "Not chosen")),
-        }
-        let text = l.pick("Cambiar carpeta", "Change folder");
-        if ui.button(text).clicked() {
-            cx.out.push(Action::PickEmulator);
+        title(ui, l.pick("Emuladores", "Emulators"));
+        for kind in Kind::ALL {
+            let emulator = cx.view.config.emulator(kind);
+            let folder = emulator.and_then(|e| e.data.as_ref().or(e.program.as_ref()));
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(l.choose_folder(kind)).clicked() {
+                        cx.pick_emulator(kind);
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(kind.name());
+                        let text = match (folder, cx.problem(kind)) {
+                            (_, Some(problem)) => l.problem(kind, problem),
+                            (Some(folder), None) => folder.display().to_string(),
+                            (None, None) => l.pick("Sin elegir", "Not chosen").into(),
+                        };
+                        muted(ui, cx.p, text);
+                    });
+                });
+            });
         }
         ui.add_space(16.0);
         title(ui, l.pick("Switch vinculada", "Linked Switch"));
@@ -621,10 +687,15 @@ impl Screen {
         }
         for g in &cx.view.games {
             ui.horizontal(|ui| {
-                ui.label(g.name);
-                if ui.button(l.pick("Desactivar", "Turn off")).clicked() {
-                    self.confirm = Some(Confirm::Remove(g.id, g.name));
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(l.pick("Desactivar", "Turn off")).clicked() {
+                        self.confirm = Some(Confirm::Remove(g.id, g.name.clone()));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(&g.name).truncate());
+                        ui.label(RichText::new(g.emulator.name()).color(cx.p.muted));
+                    });
+                });
             });
         }
         ui.add_space(16.0);

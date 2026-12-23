@@ -2,13 +2,17 @@
 
 mod common;
 
-use std::{fs, path::Path};
+use std::fs;
 
 use common::*;
 use savebridge_pc::{
-    config::{Config, Console, load_identity},
-    fritchii, system,
+    config::{Config, Console, GameLink, Last, LinkProblem, load_identity},
+    emulator::{Kind, Problem},
+    system,
 };
+
+const ONE: u64 = 0x0100_0000_0001_0000;
+const TWO: u64 = 0x0100_0000_0002_0000;
 
 fn sample(t: &Temp) -> Config {
     let mut config = Config::default();
@@ -16,9 +20,15 @@ fn sample(t: &Temp) -> Config {
         key: [7; 32],
         name: "Switch".into(),
     });
-    config.emulator = Some(emulator(&t.0));
-    config.games = vec![game_link()];
+    config.set_emulator(portable(Kind::Eden, &eden(&t.0, &[])));
+    config.set_emulator(portable(Kind::Fritchii, &emulator(&t.0)));
+    config.games = vec![game_link(), eden_link(ONE), eden_link(TWO)];
     config.notify = false;
+    config.last = Some(Last {
+        user: [3; 16],
+        emulator: Kind::Eden,
+        profile: PROFILE.into(),
+    });
     config
 }
 
@@ -36,7 +46,10 @@ fn configuration_survives_a_restart() {
 fn a_damaged_configuration_is_kept() {
     let t = Temp::new();
     let path = t.0.join("config.json");
-    for (n, content) in ["{", "[]"].iter().enumerate() {
+    for (n, content) in ["{", "[]", r#"{"version":1}"#, r#"{"version":2,"games":[]}"#]
+        .iter()
+        .enumerate()
+    {
         fs::write(&path, content).unwrap();
         assert_eq!(Config::load(&path).unwrap(), (Config::default(), true));
         let kept = t.0.join(format!("config.damaged{}", n + 1));
@@ -50,78 +63,127 @@ fn a_newer_configuration_is_left_alone() {
     let path = t.0.join("config.json");
     sample(&t).save(&path).unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    let newer = text.replacen("\"version\":1", "\"version\":2", 1);
-    let newer = newer.replacen("\"version\": 1", "\"version\": 2", 1);
+    let newer = text.replacen("\"version\":2", "\"version\":3", 1);
+    let newer = newer.replacen("\"version\": 2", "\"version\": 3", 1);
     assert_ne!(text, newer);
     fs::write(&path, &newer).unwrap();
     assert!(Config::load(&path).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), newer);
 }
 
+/// The bytes that the published 0.1.0 wrote, with another folder.
 #[test]
-fn links_point_to_the_emulator() {
-    let t = Temp::new();
-    let links = sample(&t).links().unwrap();
-    assert_eq!(links.len(), 1);
-    assert_eq!(links[0].id(), GAME);
-    let end = format!("user/nand/user/save/0000000000000000/{PROFILE}/0400A3A01EE4C000");
-    assert_eq!(links[0].pc_folder, emulator(&t.0).join(end));
-    assert!(Config::default().links().unwrap().is_empty());
-}
-
-#[test]
-fn two_saves_never_share_a_folder() {
-    let t = Temp::new();
-    let mut config = sample(&t);
-    let mut other_user = game_link();
-    other_user.user = [2; 16];
-    config.games.push(other_user);
-    assert!(config.links().is_err());
-}
-
-#[test]
-fn profiles_cannot_leave_the_emulator() {
-    let t = Temp::new();
-    let mut config = sample(&t);
-    for bad in ["", "..", "../../../../../../../../other", &"z".repeat(32)] {
-        config.games[0].profile = bad.into();
-        assert!(config.links().is_err(), "{bad}");
-    }
-    config.games[0] = game_link();
-    config.games[0].title = 1;
-    assert!(config.links().is_err());
-}
-
-#[test]
-fn finds_profiles() {
+fn settings_of_version_0_1_are_converted() {
     let t = Temp::new();
     let install = emulator(&t.0);
-    assert!(fritchii::is_install(&install));
-    assert!(!fritchii::is_install(&t.0));
-    let root = install.join("user/nand/user/save/0000000000000000");
-    fs::create_dir(root.join("0".repeat(32))).unwrap();
-    fs::create_dir(root.join(".savebridge")).unwrap();
-    fs::write(root.join("a".repeat(32)), b"").unwrap();
-    let before: Vec<_> = fritchii::profiles(&install);
-    assert_eq!(before.len(), 2);
-    assert!(before.iter().all(|p| p.games.is_empty()));
-    fs::create_dir(fritchii::save_folder(&install, PROFILE, EMULATOR_TITLE).unwrap()).unwrap();
-    let after = fritchii::profiles(&install);
-    assert_eq!(after[0].id, PROFILE);
-    assert_eq!(after[0].games, [GAME.title]);
-    assert!(fritchii::profiles(&t.0.join("missing")).is_empty());
+    let path = t.0.join("config.json");
+    let key = format!("{:?}", [7; 32]);
+    let user = format!("{:?}", GAME.user);
+    let old = format!(
+        r#"{{"version":1,"console":{{"key":{key},"name":"Switch"}},"emulator":{},"games":[{{"title":{},"user":{user},"profile":"{PROFILE}"}}],"notify":false}}"#,
+        serde_json::to_string(&install).unwrap(),
+        GAME.title
+    );
+    fs::write(&path, &old).unwrap();
+    let (config, damaged) = Config::load(&path).unwrap();
+    assert!(!damaged);
+    assert_eq!(config.console, sample(&t).console);
+    assert_eq!(config.emulators, [portable(Kind::Fritchii, &install)]);
+    assert_eq!(config.games, [game_link()]);
+    assert!(!config.notify);
+    // What was remembered about the save depends on this text.
+    let links = config.links(None);
+    let link = links[0].1.as_ref().unwrap();
+    let before = install.join("user/nand/user/save/0000000000000000");
+    let before = before.join(PROFILE).join("0400A3A01EE4C000");
+    let text = |p| std::path::absolute(p).unwrap().into_os_string();
+    assert_eq!(text(&link.pc_folder), text(&before));
+    assert_eq!(link.id(), GAME);
+    config.save(&path).unwrap();
+    assert_eq!(Config::load(&path).unwrap(), (config, false));
 }
 
 #[test]
-fn recognizes_the_running_emulator() {
-    let install = Path::new(r"C:\Emulator");
-    let run =
-        |name, path: Option<&str>| fritchii::belongs(name, path.map(Path::new), Some(install));
-    assert!(run("Fritchii.exe", None));
-    assert!(run("lichii.exe", Some(r"D:\other\lichii.exe")));
-    assert!(run("renamed.exe", Some(r"c:\emulator\renamed.exe")));
-    assert!(!run("game.exe", Some(r"C:\Emulators\game.exe")));
-    assert!(!run("explorer.exe", None));
+fn settings_of_version_0_1_without_anything_are_converted() {
+    let t = Temp::new();
+    let path = t.0.join("config.json");
+    let old = r#"{"version":1,"console":null,"emulator":null,"games":[],"notify":true}"#;
+    fs::write(&path, old).unwrap();
+    assert_eq!(Config::load(&path).unwrap(), (Config::default(), false));
+}
+
+fn problems(config: &Config) -> Vec<Option<LinkProblem>> {
+    let links = config.links(None).into_iter();
+    links.map(|(_, link)| link.err()).collect()
+}
+
+#[test]
+fn one_bad_game_does_not_stop_the_rest() {
+    let t = Temp::new();
+    let mut config = sample(&t);
+    assert_eq!(problems(&config), [None; 3]);
+    let eden = saves(&t.0.join("eden")).join(PROFILE);
+    fs::create_dir(t.0.join("shared")).unwrap();
+    junction(&eden.join(format!("{ONE:016X}")), &t.0.join("shared"));
+    assert_eq!(problems(&config), [None, Some(LinkProblem::Linked), None]);
+    config.games[2].profile = "..".into();
+    let bad = Some(LinkProblem::Profile);
+    assert_eq!(problems(&config), [None, Some(LinkProblem::Linked), bad]);
+    fs::remove_dir_all(t.0.join("emulator/user")).unwrap();
+    let missing = Some(LinkProblem::Folder(Problem::NoData));
+    assert_eq!(problems(&config)[0], missing);
+    config.emulators.clear();
+    assert_eq!(problems(&config), [Some(LinkProblem::NoEmulator); 3]);
+}
+
+#[test]
+fn the_same_folder_is_never_used_twice() {
+    let t = Temp::new();
+    let repeated = Some(LinkProblem::Repeated);
+    let check = |config: &Config, other: GameLink| {
+        let mut config = config.clone();
+        config.games = vec![eden_link(ONE), other];
+        assert_eq!(problems(&config), [None, repeated]);
+    };
+    let mut config = sample(&t);
+    // Two people with one game, and two games with one save.
+    let user = [2; 16];
+    check(
+        &config,
+        GameLink {
+            user,
+            ..eden_link(ONE)
+        },
+    );
+    let emulator_title = ONE;
+    check(
+        &config,
+        GameLink {
+            emulator_title,
+            ..eden_link(TWO)
+        },
+    );
+    let profile = PROFILE.to_lowercase();
+    let lower = GameLink {
+        profile,
+        emulator_title,
+        ..eden_link(TWO)
+    };
+    check(&config, lower);
+    // Two emulators with one folder.
+    let other = t.0.join("other");
+    fs::create_dir(&other).unwrap();
+    junction(&other.join("user"), &t.0.join("eden/user"));
+    config.set_emulator(portable(Kind::Fritchii, &other));
+    let emulator = Kind::Fritchii;
+    check(
+        &config,
+        GameLink {
+            emulator,
+            emulator_title,
+            ..eden_link(TWO)
+        },
+    );
 }
 
 #[test]

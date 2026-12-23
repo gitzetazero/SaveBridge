@@ -1,43 +1,49 @@
 //! The thread that finds the console and keeps the saves in sync.
 
 use std::{
+    collections::{BTreeSet, VecDeque},
     io,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use savebridge_core::history::VersionKind;
-use savebridge_link::{Identity, Key, SaveId, discovery};
+use savebridge_link::{Identity, Key, LinkError, SaveId, discovery};
 use savebridge_sync::{
-    Choice, Client, Engine, GAMES, Link, Outcome, Report, Restored, Side, SyncError, Wait, pair,
+    Catalog, Choice, Client, Engine, Link, Outcome, Report, Restored, Side, SyncError, Wait, pair,
 };
 
 use crate::{
-    config::{Config, Console, GameLink, load_identity},
-    fritchii,
+    config::{Config, Console, GameLink, Last, LinkProblem, load_identity},
+    emulator::{self, Emulator, Folder, Kind, Problem, save_folder},
+    library::Library,
+    system,
 };
 
 type Find = Box<dyn Fn(&Key) -> Option<SocketAddr> + Send>;
 type Discover = Box<dyn Fn() -> Vec<SocketAddr> + Send>;
-type EmulatorOpen = Arc<dyn Fn(Option<&Path>) -> bool + Send + Sync>;
+type EmulatorOpen = Arc<dyn Fn(&Emulator) -> bool + Send + Sync>;
+type Detect = Box<dyn Fn(Kind) -> Option<Emulator> + Send>;
 type OnEvent = Box<dyn Fn(Event) + Send>;
 
 pub struct Options {
     /// Folder that belongs to SaveBridge.
     pub data: PathBuf,
+    /// `%APPDATA%`, where some emulators keep their data.
+    pub appdata: Option<PathBuf>,
     /// Where the paired console is.
     pub find: Find,
     /// Consoles that could be paired.
     pub discover: Discover,
     pub emulator_open: EmulatorOpen,
-    /// Looks for the emulator until the user chooses one.
-    pub detect: Box<dyn Fn() -> Option<PathBuf> + Send>,
+    /// Looks for the emulators that the user has not chosen.
+    pub detect: Detect,
     /// Time between checks, with and without a console.
     pub every: Duration,
     pub every_absent: Duration,
@@ -47,15 +53,18 @@ impl Options {
     /// The real network and emulator.
     pub fn new(data: PathBuf) -> Options {
         let at = |ip: IpAddr| SocketAddr::new(ip, discovery::TCP_PORT);
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+        let there = appdata.clone();
         Options {
             data,
+            appdata,
             find: Box::new(move |key| savebridge_sync::find(key).map(at)),
             discover: Box::new(move || {
                 let found = savebridge_sync::discover();
                 found.into_iter().map(at).collect()
             }),
-            emulator_open: Arc::new(fritchii::is_running),
-            detect: Box::new(fritchii::detect),
+            emulator_open: Arc::new(|e| e.is_running(system::processes().as_deref())),
+            detect: Box::new(move |kind| emulator::detect(kind, there.as_deref())),
             every: Duration::from_secs(15),
             every_absent: Duration::from_secs(5),
         }
@@ -72,7 +81,12 @@ pub enum Command {
     },
     /// Stops using the paired console. Saves and history stay.
     Forget,
-    SetEmulator(PathBuf),
+    /// Asks the console for all its games.
+    Browse,
+    SetEmulator {
+        kind: Kind,
+        folder: PathBuf,
+    },
     SetGames(Vec<GameLink>),
     SetNotify(bool),
     Choose {
@@ -84,6 +98,7 @@ pub enum Command {
         version: PathBuf,
     },
     Dismiss,
+    DismissSetAside,
     Quit,
 }
 
@@ -95,6 +110,8 @@ pub enum Phase {
     Absent,
     /// It is on the network but does not accept this PC.
     NoAnswer,
+    /// It has another version of SaveBridge.
+    Outdated,
     /// Checking for the first time since it appeared.
     Comparing,
     /// Checking again.
@@ -132,6 +149,10 @@ pub enum Status {
     CreateOnConsole,
     OtherUser,
     TooBig,
+    /// The game was turned off on the console.
+    TurnedOff,
+    /// The save on this PC cannot be used.
+    Blocked(LinkProblem),
     Failed(String),
 }
 
@@ -147,7 +168,8 @@ pub struct VersionView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameView {
     pub id: SaveId,
-    pub name: &'static str,
+    pub name: String,
+    pub emulator: Kind,
     pub status: Status,
     /// When `status` was last confirmed.
     pub checked: Option<i64>,
@@ -166,19 +188,24 @@ pub enum Message {
     /// This PC's key could not be read: the console must be paired again.
     KeyLost,
     ConfigDamaged,
-    NotAnEmulator,
+    /// The console has another version of SaveBridge.
+    Outdated,
+    NotAnEmulator(Kind),
+    /// Its program is there, but not its data.
+    NeedsData(Kind),
+    /// Its settings name a folder that cannot be used.
+    BadSettings(Kind),
+    Repeated,
     Restored,
-    EmulatorOpen,
+    EmulatorOpen(Kind),
     SaveChanged,
-    /// Recovering an interrupted copy moved saves to the history.
-    SetAside,
     Error(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    Moved { game: &'static str, to: Side },
-    Ask { game: &'static str },
+    Moved { game: String, to: Side },
+    Ask { game: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,9 +221,13 @@ pub struct View {
     pub phase: Phase,
     pub config: Config,
     pub games: Vec<GameView>,
-    /// Saves on the console, as of the last connection.
-    pub available: Vec<SaveId>,
+    /// Everything on the console, as of the last time it was asked.
+    pub catalog: Option<Arc<Catalog>>,
+    pub library: Arc<Library>,
     pub message: Option<Message>,
+    /// Recovering an interrupted copy moved saves to the history. It stays
+    /// until the user closes it.
+    pub set_aside: bool,
 }
 
 pub struct Worker {
@@ -248,7 +279,16 @@ struct Work {
     identity: Identity,
     /// Missing if the saved state cannot be used.
     engine: Option<Engine>,
-    links: Vec<Link>,
+    /// What the settings mean now. The emulator can change it by itself.
+    links: Vec<(GameLink, Result<Link, LinkProblem>)>,
+    /// Received while the console was being asked.
+    waiting: VecDeque<Command>,
+    /// The window wants to show all the games.
+    browse: bool,
+    /// Games whose name is not asked again until the next start.
+    asked: BTreeSet<u64>,
+    /// There are more names to ask.
+    naming: bool,
     current: View,
     view: Arc<Mutex<View>>,
 }
@@ -262,6 +302,28 @@ fn unix(t: SystemTime) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
+/// Marks that the user has not seen the notice yet.
+const SET_ASIDE: &str = "set-aside";
+
+fn detect(options: &Options, config: &mut Config) {
+    for kind in Kind::ALL {
+        if config.emulator(kind).is_none()
+            && let Some(found) = (options.detect)(kind)
+        {
+            config.set_emulator(found);
+        }
+    }
+}
+
+/// Only a problem with the connection matters to whoever is asking.
+fn lost(e: SyncError) -> Result<(), LinkError> {
+    match e {
+        SyncError::Link(LinkError::Refused(_)) => Ok(()),
+        SyncError::Link(e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Work {
     fn new(options: Options, on_event: OnEvent) -> io::Result<Work> {
         std::fs::create_dir_all(&options.data)?;
@@ -273,9 +335,7 @@ impl Work {
             config.save(&options.data.join("config.json"))?;
             message = Some(Message::KeyLost);
         }
-        if config.emulator.is_none() {
-            config.emulator = (options.detect)();
-        }
+        detect(&options, &mut config);
         let current = View {
             phase: match config.console {
                 Some(_) => Phase::Searching,
@@ -283,8 +343,10 @@ impl Work {
             },
             config,
             games: Vec::new(),
-            available: Vec::new(),
+            catalog: None,
+            library: Arc::new(Library::load(&options.data.join("games"))),
             message,
+            set_aside: options.data.join(SET_ASIDE).exists(),
         };
         let mut work = Work {
             options,
@@ -292,6 +354,10 @@ impl Work {
             identity,
             engine: None,
             links: Vec::new(),
+            waiting: VecDeque::new(),
+            browse: false,
+            asked: BTreeSet::new(),
+            naming: false,
             view: Arc::new(Mutex::new(current.clone())),
             current,
         };
@@ -321,21 +387,18 @@ impl Work {
     fn open_engine(&mut self) {
         // The old one holds the lock.
         self.engine = None;
-        let old_links = std::mem::take(&mut self.links);
-        self.links = match self.current.config.links() {
-            Ok(links) => links,
-            Err(e) => {
-                self.fail(e);
-                Vec::new()
-            }
-        };
-        let open = self.options.emulator_open.clone();
-        let install = self.current.config.emulator.clone();
-        let emulator_open = Box::new(move || open(install.as_deref()));
+        let now = self.resolve();
+        let old_links = std::mem::replace(&mut self.links, now);
+        let good = self.links.iter().filter_map(|(_, l)| l.clone().ok());
+        let stuck = self.links.iter().filter(|(_, l)| l.is_err());
+        let stuck = stuck.map(|(g, _)| g.id()).collect();
         let data = self.options.data.join("sync");
         let mut failed = None;
-        match Engine::new(data, self.links.clone(), emulator_open) {
-            Ok(engine) => self.engine = Some(engine),
+        match Engine::new(data, good.collect(), self.emulator_open()) {
+            Ok(mut engine) => {
+                engine.set_stuck(stuck);
+                self.engine = Some(engine);
+            }
             Err(e) => {
                 self.fail(&e);
                 failed = Some(e.to_string());
@@ -345,14 +408,18 @@ impl Work {
         self.current.games = self
             .links
             .iter()
-            .map(|l| {
-                let same = |o: &Link| o.id() == l.id() && o.pc_folder == l.pc_folder;
-                let known = old.iter().find(|g| g.id == l.id());
+            .map(|(g, link)| {
+                let same = |(_, o): &(_, Result<Link, _>)| link.is_ok() && o == link;
+                let known = old.iter().find(|v| v.id == g.id());
                 let known = known.filter(|_| old_links.iter().any(same));
                 known.cloned().unwrap_or(GameView {
-                    id: l.id(),
-                    name: l.game.name,
-                    status: Status::Unknown,
+                    id: g.id(),
+                    name: self.current.library.name(g.title),
+                    emulator: g.emulator,
+                    status: match link {
+                        Ok(_) => Status::Unknown,
+                        Err(problem) => Status::Blocked(*problem),
+                    },
                     checked: None,
                     moved: None,
                     versions: Vec::new(),
@@ -361,16 +428,54 @@ impl Work {
             .collect();
         if let Some(why) = failed {
             for g in &mut self.current.games {
-                g.status = Status::Failed(why.clone());
+                if !matches!(g.status, Status::Blocked(_)) {
+                    g.status = Status::Failed(why.clone());
+                }
             }
         }
         self.list_versions();
     }
 
-    /// Tries again if the engine could not start before. What was wrong is
+    fn resolve(&self) -> Vec<(GameLink, Result<Link, LinkProblem>)> {
+        let appdata = self.options.appdata.as_deref();
+        self.current.config.links(appdata)
+    }
+
+    /// Tells the engine if the emulator that uses a folder is open.
+    fn emulator_open(&self) -> savebridge_sync::EmulatorOpen {
+        let open = self.options.emulator_open.clone();
+        let plain = |f: &Path| {
+            let whole = std::path::absolute(f).unwrap_or_else(|_| f.into());
+            whole.to_string_lossy().to_lowercase()
+        };
+        // One that was not chosen can still be recognized by its name.
+        let all = Kind::ALL.map(|kind| {
+            let known = self.current.config.emulator(kind).cloned();
+            known.unwrap_or(Emulator {
+                kind,
+                program: None,
+                data: None,
+            })
+        });
+        let owner = |(g, l): &(GameLink, Result<Link, _>)| {
+            let emulator = all.iter().find(|e| e.kind == g.emulator)?;
+            Some((plain(&l.as_ref().ok()?.pc_folder), emulator.clone()))
+        };
+        let owners: Vec<_> = self.links.iter().filter_map(owner).collect();
+        Box::new(move |folder| {
+            let folder = plain(folder);
+            match owners.iter().find(|(f, _)| *f == folder) {
+                Some((_, emulator)) => open(emulator),
+                None => all.iter().any(|e| open(e)),
+            }
+        })
+    }
+
+    /// Follows an emulator that keeps its saves in another folder now. Also
+    /// tries again if the engine could not start before. What was wrong is
     /// told once, and then only in the state of each game.
-    fn retry_engine(&mut self) {
-        if self.engine.is_none() {
+    fn refresh_engine(&mut self) {
+        if self.engine.is_none() || self.resolve() != self.links {
             let message = self.current.message.clone();
             self.open_engine();
             self.current.message = message;
@@ -410,16 +515,21 @@ impl Work {
         loop {
             self.publish();
             let left = next.saturating_duration_since(Instant::now());
-            let check = match commands.recv_timeout(left) {
+            let command = match self.waiting.pop_front() {
+                Some(command) => Ok(command),
+                None => commands.recv_timeout(left),
+            };
+            let check = match command {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(command) => self.obey(command),
                 Err(RecvTimeoutError::Timeout) => true,
             };
             self.publish();
             if check {
-                self.check();
+                self.check(commands);
                 next = Instant::now()
                     + match self.current.phase {
+                        Phase::Connected if self.naming => Duration::ZERO,
                         Phase::Connected => self.options.every,
                         _ => self.options.every_absent,
                     };
@@ -436,6 +546,19 @@ impl Work {
                 self.current.message = None;
                 return false;
             }
+            Command::DismissSetAside => {
+                match std::fs::remove_file(self.options.data.join(SET_ASIDE)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => self.fail(e),
+                    _ => self.current.set_aside = false,
+                }
+                return false;
+            }
+            Command::Browse => {
+                // The user could have opened an emulator since the start.
+                detect(&self.options, &mut self.current.config);
+                self.browse = true;
+                return self.current.config.console.is_some();
+            }
             Command::Pair { code, address } => return self.pair(&code, address),
             Command::Restore { id, version } => return self.restore(&id, &version),
             Command::Choose { id, choice } => {
@@ -448,29 +571,79 @@ impl Work {
             }
             Command::Forget => {
                 config.console = None;
-                self.current.available.clear();
+                self.current.catalog = None;
                 self.current.message = None;
             }
-            Command::SetEmulator(folder) => {
-                if !fritchii::is_install(&folder) {
-                    self.say(Message::NotAnEmulator);
+            Command::SetEmulator { kind, folder } => {
+                if !self.choose_emulator(&mut config, kind, &folder) {
                     return false;
                 }
-                if config.emulator.as_ref() != Some(&folder) {
-                    // Profiles belong to one installation.
-                    config.games.clear();
-                }
-                config.emulator = Some(folder);
             }
-            Command::SetGames(games) => config.games = games,
+            Command::SetGames(games) => {
+                let new = games.iter().rev().find(|g| !config.games.contains(g));
+                if let Some(g) = new {
+                    config.last = Some(Last {
+                        user: g.user,
+                        emulator: g.emulator,
+                        profile: g.profile.clone(),
+                    });
+                }
+                config.games = games;
+            }
             Command::SetNotify(on) => config.notify = on,
             Command::Quit => return false,
         }
-        if let Err(e) = config.links() {
-            self.fail(e);
+        let links = config.links(self.options.appdata.as_deref());
+        for (_, link) in links {
+            match link {
+                Err(LinkProblem::Repeated) => self.say(Message::Repeated),
+                Err(LinkProblem::Profile) => self.fail("a profile is not valid"),
+                _ => continue,
+            }
             return false;
         }
         self.apply(config)
+    }
+
+    /// Returns `false` after telling the user why it is no use.
+    fn choose_emulator(&mut self, config: &mut Config, kind: Kind, folder: &Path) -> bool {
+        let Ok(mut new) = Emulator::choose(kind, folder) else {
+            self.say(Message::NotAnEmulator(kind));
+            return false;
+        };
+        let appdata = self.options.appdata.as_deref();
+        let old = config.emulator(kind).cloned();
+        let old_places = old.as_ref().map(|e| e.places(appdata));
+        if new.program.is_none() && old_places == Some(Err(Problem::NoData)) {
+            // This is the data that was missing.
+            new.program = old.as_ref().and_then(|e| e.program.clone());
+        }
+        let places = match new.places(appdata) {
+            Ok(places) => places,
+            Err(problem) => {
+                self.say(match problem {
+                    Problem::NoData => Message::NeedsData(kind),
+                    Problem::Settings => Message::BadSettings(kind),
+                    Problem::NotThisEmulator => Message::NotAnEmulator(kind),
+                });
+                // One that works is better.
+                if !matches!(old_places, Some(Ok(_))) {
+                    config.set_emulator(new);
+                    return true;
+                }
+                return false;
+            }
+        };
+        if old_places != Some(Ok(places.clone())) {
+            // The profiles of another installation are not the same.
+            config.games.retain(|g| {
+                let folder = save_folder(&places, &g.profile, g.emulator_title);
+                let there = matches!(folder, Some(Folder::Own(f)) if f.is_dir());
+                g.emulator != kind || there
+            });
+        }
+        config.set_emulator(new);
+        true
     }
 
     fn apply(&mut self, config: Config) -> bool {
@@ -480,7 +653,7 @@ impl Work {
         }
         let old = std::mem::replace(&mut self.current.config, config);
         let new = &self.current.config;
-        if (&old.emulator, &old.games) != (&new.emulator, &new.games) {
+        if (&old.emulators, &old.games) != (&new.emulators, &new.games) {
             self.open_engine();
         }
         let new = &self.current.config;
@@ -512,7 +685,7 @@ impl Work {
             None => (self.options.discover)(),
         };
         let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-        let mut answered = false;
+        let mut answered = None;
         for place in places {
             match pair(place, &self.identity, &code, &name) {
                 Ok(found) => {
@@ -521,7 +694,7 @@ impl Work {
                         key: found.key,
                         name: found.name.clone(),
                     });
-                    self.current.available.clear();
+                    self.current.catalog = None;
                     let saved = self.apply(config);
                     if saved {
                         self.current.phase = Phase::Searching;
@@ -532,14 +705,16 @@ impl Work {
                     return saved;
                 }
                 Err(SyncError::Io(_)) => {}
-                Err(_) => answered = true,
+                Err(SyncError::Link(LinkError::Version(_))) => {
+                    answered = Some(Message::Outdated);
+                }
+                Err(_) => {
+                    answered.get_or_insert(Message::WrongCode);
+                }
             }
         }
         self.current.phase = before;
-        self.say(match answered {
-            true => Message::WrongCode,
-            false => Message::NoConsole,
-        });
+        self.say(answered.unwrap_or(Message::NoConsole));
         false
     }
 
@@ -548,11 +723,17 @@ impl Work {
             return false;
         };
         let done = engine.restore(id, version);
+        let aside = engine.take_set_aside();
+        self.note_set_aside(&aside);
         self.list_versions();
         let changed = matches!(done, Ok(Restored::Done));
         match done {
             Ok(Restored::Done) => self.say(Message::Restored),
-            Ok(Restored::EmulatorOpen) => self.say(Message::EmulatorOpen),
+            Ok(Restored::EmulatorOpen) => {
+                let game = self.current.games.iter().find(|g| g.id == *id);
+                let kind = game.map_or(Kind::Fritchii, |g| g.emulator);
+                self.say(Message::EmulatorOpen(kind));
+            }
             Ok(Restored::Changed) => self.say(Message::SaveChanged),
             Err(e) => self.fail(e),
         }
@@ -563,7 +744,15 @@ impl Work {
         true
     }
 
-    fn check(&mut self) {
+    fn note_set_aside(&mut self, moved: &[PathBuf]) {
+        if !moved.is_empty() {
+            self.current.set_aside = true;
+            // If it cannot be written, it is still shown until the program ends.
+            let _ = std::fs::write(self.options.data.join(SET_ASIDE), b"");
+        }
+    }
+
+    fn check(&mut self, commands: &Receiver<Command>) {
         let Some(console) = self.current.config.console.clone() else {
             return;
         };
@@ -571,11 +760,16 @@ impl Work {
             self.current.phase = Phase::Absent;
             return;
         };
+        self.refresh_engine();
+        if let Some(engine) = &self.engine {
+            engine.prepare();
+        }
         let mut client = match Client::connect(place, &self.identity, &console.key, "PC") {
             Ok(client) => client,
             Err(e) => {
                 self.current.phase = match e {
                     SyncError::Io(_) => Phase::Absent,
+                    SyncError::Link(LinkError::Version(_)) => Phase::Outdated,
                     _ => Phase::NoAnswer,
                 };
                 return;
@@ -586,28 +780,105 @@ impl Work {
             _ => Phase::Comparing,
         };
         self.publish();
-        self.current.phase = match self.sync(&mut client) {
+        self.current.phase = match self.sync(&mut client, commands) {
             Ok(()) => Phase::Connected,
             Err(_) => Phase::Absent,
         };
     }
 
-    fn sync(&mut self, client: &mut Client) -> Result<(), SyncError> {
-        let saves = client.saves()?;
-        let supported = |id: &SaveId| GAMES.iter().any(|g| g.switch_title == id.title);
-        self.current.available = saves.iter().map(|s| s.id).filter(supported).collect();
-        self.retry_engine();
-        let Some(engine) = &mut self.engine else {
-            return Ok(());
-        };
-        let report = engine.sync(client);
-        self.show(report)
+    fn sync(&mut self, client: &mut Client, commands: &Receiver<Command>) -> Result<(), LinkError> {
+        // The notices use the names of these.
+        let active: Vec<u64> = self.links.iter().map(|(g, _)| g.title).collect();
+        let before = self.current.library.clone();
+        for title in active {
+            self.ask_name(client, title)?;
+        }
+        if before != self.current.library {
+            let _ = self.current.library.save();
+        }
+        if let Some(engine) = &mut self.engine {
+            let report = engine.sync(client);
+            let aside = engine.take_set_aside();
+            self.note_set_aside(&aside);
+            self.show(report)?;
+        }
+        if self.browse {
+            match client.catalog() {
+                Ok(catalog) => self.current.catalog = Some(Arc::new(catalog)),
+                Err(e) => {
+                    let why = e.to_string();
+                    lost(e)?;
+                    self.fail(why);
+                }
+            }
+            self.browse = false;
+        }
+        self.current.phase = Phase::Connected;
+        self.publish();
+        self.ask_names(client, commands)
     }
 
-    fn show(&mut self, report: Report) -> Result<(), SyncError> {
-        if !report.set_aside.is_empty() {
-            self.say(Message::SetAside);
+    /// Asks the name of a game once.
+    fn ask_name(&mut self, client: &mut Client, title: u64) -> Result<(), LinkError> {
+        if self.current.library.has(title) || self.asked.contains(&title) {
+            return Ok(());
         }
+        match client.game(title) {
+            Ok((name, icon)) => {
+                Arc::make_mut(&mut self.current.library).add(title, &name, &icon);
+                let name = self.current.library.name(title);
+                let games = self.current.games.iter_mut();
+                games
+                    .filter(|g| g.id.title == title)
+                    .for_each(|g| g.name.clone_from(&name));
+            }
+            Err(e) => lost(e)?,
+        }
+        self.asked.insert(title);
+        Ok(())
+    }
+
+    /// Names of the games to choose from. It can take long, so it stops for
+    /// the user and for the next check, and goes on later.
+    fn ask_names(
+        &mut self,
+        client: &mut Client,
+        commands: &Receiver<Command>,
+    ) -> Result<(), LinkError> {
+        let Some(catalog) = self.current.catalog.clone() else {
+            self.naming = false;
+            return Ok(());
+        };
+        let titles: BTreeSet<u64> = catalog.saves.iter().map(|s| s.id.title).collect();
+        let unknown = |t: &u64| !self.current.library.has(*t) && !self.asked.contains(t);
+        let titles: Vec<u64> = titles.into_iter().filter(unknown).collect();
+        let start = Instant::now();
+        self.naming = false;
+        let mut done = Ok(());
+        for title in &titles {
+            match commands.try_recv() {
+                Ok(command) => self.waiting.push_back(command),
+                Err(TryRecvError::Disconnected) => self.waiting.push_back(Command::Quit),
+                Err(TryRecvError::Empty) => {}
+            }
+            if !self.waiting.is_empty() || start.elapsed() > self.options.every {
+                self.naming = true;
+                break;
+            }
+            done = self.ask_name(client, *title);
+            if done.is_err() {
+                break;
+            }
+            self.publish();
+        }
+        if !titles.is_empty() {
+            // If it fails, they are asked again after the next start.
+            let _ = self.current.library.save();
+        }
+        done
+    }
+
+    fn show(&mut self, report: Report) -> Result<(), LinkError> {
         for (id, outcome) in report.outcomes {
             let Some(g) = self.current.games.iter_mut().find(|g| g.id == id) else {
                 continue;
@@ -619,16 +890,22 @@ impl Work {
                 Outcome::InSync => Status::InSync,
                 Outcome::Moved { to } => {
                     g.moved = Some((to, now()));
-                    (self.on_event)(Event::Notice(Notice::Moved { game: g.name, to }));
+                    (self.on_event)(Event::Notice(Notice::Moved {
+                        game: g.name.clone(),
+                        to,
+                    }));
                     Status::InSync
                 }
                 Outcome::Ask { pc, switch } => {
                     if !asked {
-                        (self.on_event)(Event::Notice(Notice::Ask { game: g.name }));
+                        (self.on_event)(Event::Notice(Notice::Ask {
+                            game: g.name.clone(),
+                        }));
                     }
                     let keep = |keep| Choice { keep, pc, switch };
                     let choice_for = (keep(Side::Switch), keep(Side::Pc));
-                    let folder = self.links.iter().find(|l| l.id() == id);
+                    let mut links = self.links.iter().filter_map(|(_, l)| l.as_ref().ok());
+                    let folder = links.find(|l| l.id() == id);
                     let switch_at = match &g.status {
                         // The same save as before: it was read then.
                         Status::Ask {
@@ -650,6 +927,7 @@ impl Work {
                 Outcome::CreateOnConsole => Status::CreateOnConsole,
                 Outcome::OtherUser => Status::OtherUser,
                 Outcome::TooBig => Status::TooBig,
+                Outcome::TurnedOff => Status::TurnedOff,
                 Outcome::Failed(why) => Status::Failed(why),
             };
         }
