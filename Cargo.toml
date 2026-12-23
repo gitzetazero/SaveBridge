@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/savebridge-core", "crates/savebridge-link", "crates/savebridge-sync"]
+members = ["crates/savebridge-core", "crates/savebridge-link", "crates/savebridge-sync", "crates/savebridge-pc"]
 exclude = ["switch/probe/crypto"]
 
 # Unoptimised encryption makes the tests needlessly slow.
