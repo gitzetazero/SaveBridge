@@ -16,6 +16,7 @@ mod zipfile;
 
 pub use archive::{Archive, Inventory, SourceTitle, build_archive, inventory};
 pub use error::{Error, Result};
+pub use fsutil::write_json;
 pub use manifest::{FileEntry, Game, Limits, MANIFEST_NAME, Manifest, Profile, Title};
 pub use paths::check_paths;
 pub use transaction::{Event, Receipt, Recovery, RecoveryOutcome, receive_titles, recover};
