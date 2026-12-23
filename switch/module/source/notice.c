@@ -3,20 +3,27 @@
 
 #include <stdio.h>
 #include <switch.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "savebridge.h"
 
-// It exists only while a notice is on the screen. libnx can stop the process
-// if drawing fails, so if it is still there the next time, no more are tried.
+// It exists only while a notice is on the screen, with a letter for each time
+// that one did not finish. libnx can stop the process if drawing fails, so
+// after some of them no more are tried. A power cut can also leave it.
 #define MARKER "sdmc:/config/SaveBridge/notice.tmp"
 
 u32 __nx_nv_transfermem_size = 0x15000;
 NvServiceType __nx_nv_service_type = NvServiceType_Application;
 
+#define MAX_FAILURES 3
+
 static bool g_enabled;
 
-void notice_init(void) { g_enabled = access(MARKER, F_OK) != 0; }
+void notice_init(void) {
+    struct stat info;
+    g_enabled = stat(MARKER, &info) != 0 || info.st_size < MAX_FAILURES;
+}
 
 static Result add_to_stack(const ViLayer *layer, ViLayerStack stack) {
     const struct {
@@ -78,9 +85,10 @@ close_vi:
 
 void notice_show(int which, bool spanish) {
     if (!g_enabled) return;
-    FILE *f = fopen(MARKER, "w");
+    FILE *f = fopen(MARKER, "a");
     if (!f) return;
-    fclose(f);
+    fputc('x', f);
+    if (fclose(f) != 0) return;
     show(which, spanish);
     unlink(MARKER);
 }

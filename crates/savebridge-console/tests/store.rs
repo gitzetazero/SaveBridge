@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{net::TcpStream, path::PathBuf};
+use std::{net::TcpStream, path::PathBuf, time::Duration};
 
 use common::*;
 use savebridge_link::{Channel, Identity, Key, Mode, Request, Response, Session, Told, VERSION};
@@ -173,6 +173,29 @@ fn cut_at_every_moment(to_switch: bool) {
 }
 
 #[test]
+fn a_game_that_opens_meanwhile_soon_gets_its_save() {
+    for to_switch in [true, false] {
+        for n in 0.. {
+            let s = setup();
+            if to_switch {
+                s.play_pc(1);
+            } else {
+                s.play_switch(1);
+            }
+            s.sim.restart();
+            s.sim.inner().play_at = Some(n);
+            // In the middle of a file, the connection ends and the PC tries again.
+            s.try_sync();
+            let i = s.sim.inner();
+            assert!(i.held <= 3, "moment {n}: {} operations", i.held);
+            if i.operations <= n {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
 fn a_game_that_opens_meanwhile_keeps_its_save() {
     for n in 0.. {
         let s = setup();
@@ -207,6 +230,18 @@ fn a_lost_connection_leaves_no_save_open() {
     c.recv::<Response>().unwrap();
     c.send(&Request::Read(GAME)).unwrap();
     c.recv::<Response>().unwrap();
+    // The network takes no more, so the console waits in the middle of the
+    // file. The game must be able to open its save during that time.
+    let mut before = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = s.sim.inner().operations;
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    assert!(!s.sim.is_mounted(), "open while the network waits");
     drop(c);
     drop(running.agent.lock().unwrap());
     assert!(!s.sim.is_mounted());
@@ -243,6 +278,63 @@ fn the_screen_learns_what_happened() {
     let board = s.sim.board();
     assert_eq!(board.games[0].told, Told::InSync);
     assert_eq!(board.games[0].moved.unwrap().0, Told::Received);
+}
+
+#[test]
+fn only_what_the_pc_just_said_is_current() {
+    let s = setup();
+    assert!(s.sim.board().games[0].current);
+    // What the card remembers is only history.
+    let (running, _) = start(&s.sim, "Switch");
+    assert!(!s.sim.board().games[0].current);
+    s.sync();
+    assert!(s.sim.board().games[0].current);
+
+    // The same agent, and the save changes. The PC looks but says nothing.
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves().unwrap();
+    client.tell(&GAME, Told::InSync).unwrap();
+    assert!(s.sim.board().games[0].current);
+    s.play_switch(3);
+    client.saves().unwrap();
+    assert!(!s.sim.board().games[0].current, "the save is another one");
+    client.tell(&GAME, Told::InSync).unwrap();
+    client.saves().unwrap();
+    drop(client);
+    drop(running.agent.lock().unwrap());
+    assert!(!s.sim.board().games[0].current, "it left without an answer");
+}
+
+#[test]
+fn an_unfinished_save_does_not_stay_on_the_card() {
+    let s = setup();
+    s.play_pc(1);
+    s.sim.restart();
+    s.sim.inner().cut_at = Some(60);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.try_sync()));
+    s.sim.restart();
+    let staged = |s: &Setup| {
+        let i = s.sim.inner();
+        i.card.keys().filter(|p| p.contains("/incoming/")).count()
+    };
+    assert!(staged(&s) > 0, "the cut came at another moment");
+    let _running = start(&s.sim, "Switch");
+    assert_eq!(staged(&s), 0);
+}
+
+#[test]
+fn received_saves_are_counted() {
+    let s = setup();
+    let (running, _) = start(&s.sim, "Switch");
+    let received = || running.agent.lock().unwrap().console().take_received();
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves().unwrap();
+    for told in [Told::Received, Told::InSync, Told::Sent, Told::Received] {
+        client.tell(&GAME, told).unwrap();
+    }
+    drop(client);
+    // The clock of the simulated console never moves.
+    assert_eq!((received(), received()), (2, 0));
 }
 
 #[test]

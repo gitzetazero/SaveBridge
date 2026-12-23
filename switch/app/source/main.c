@@ -23,23 +23,33 @@ static atomic_bool g_quit;
 static atomic_bool g_network;
 static atomic_uint g_address;
 
+// Without a clear answer, it counts as running.
 static bool module_runs(void) {
     u64 pid = 0;
-    if (R_FAILED(pmdmntInitialize())) return false;
-    bool runs = R_SUCCEEDED(pmdmntGetProcessId(&pid, MODULE_ID));
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) return true;
+    rc = pmdmntGetProcessId(&pid, MODULE_ID);
     pmdmntExit();
-    return runs;
+    return rc != SBC_NO_PROCESS;
 }
 
-// Returns true if it was running, so it has to be started again.
+// Returns false if it is still there.
 static bool stop_module(void) {
-    if (!module_runs() || R_FAILED(pmshellInitialize())) return false;
-    bool stopped = R_SUCCEEDED(pmshellTerminateProgram(MODULE_ID));
-    pmshellExit();
-    for (int i = 0; stopped && i < 40 && module_runs(); i++) svcSleepThread(50000000);
+    if (module_runs()) {
+        if (R_FAILED(pmshellInitialize())) return false;
+        pmshellTerminateProgram(MODULE_ID);
+        pmshellExit();
+    }
+    bool runs = true;
+    for (int i = 0; i < 40 && (runs = module_runs()); i++) svcSleepThread(50000000);
     // It may have stopped with a notice on the screen, which is not a failure.
-    if (stopped) unlink("sdmc:/config/SaveBridge/notice.tmp");
-    return stopped;
+    unlink("sdmc:/config/SaveBridge/notice.tmp");
+    return !runs;
+}
+
+// True if it starts with the console. Other tools turn it off with this file.
+static bool module_wanted(void) {
+    return access("sdmc:/atmosphere/contents/4200000000005B10/flags/boot2.flag", F_OK) == 0;
 }
 
 static void start_module(void) {
@@ -62,7 +72,7 @@ static void network_thread(void *arg) {
         g_network = on;
         g_address = on ? (unsigned)gethostid() : 0;
     }
-    net_close(&net);
+    net_exit(&net);
 }
 
 static SbApp *make_app(bool spanish) {
@@ -165,7 +175,7 @@ static bool read_touch(SbApp *app) {
     return tap && sb_app_input(app, SB_TAP, x, y);
 }
 
-static void run(SbApp *app, bool working, bool spanish) {
+static void run(SbApp *app, bool working, bool alone, bool spanish) {
     u8 *picture = memalign(0x40, WIDTH * HEIGHT * 4);
     Framebuffer fb;
     PadState pad;
@@ -179,7 +189,10 @@ static void run(SbApp *app, bool working, bool spanish) {
     while (appletMainLoop()) {
         if (read_buttons(app, &pad) || read_touch(app)) break;
         const char *problem = NULL;
-        if (!working)
+        if (!alone)
+            problem = spanish ? "El agente en segundo plano no responde. Reinicia la consola."
+                              : "The background agent does not answer. Restart the console.";
+        else if (!working)
             problem = spanish ? "No se puede usar la tarjeta SD. Reinicia la consola."
                               : "The SD card cannot be used. Restart the console.";
         else if (!g_network)
@@ -204,12 +217,16 @@ end:
 }
 
 int main(void) {
-    bool module = stop_module();
+    // Closing the app then waits for the end of `main`, for up to 15 seconds.
+    // Without that, the background module would stay stopped.
+    appletLockExit();
+    bool was_running = module_runs();
+    bool alone = stop_module();
     bool spanish = speaks_spanish();
     SetSysDeviceNickName name = console_name();
     nifmInitialize(NifmServiceType_User);
 
-    SbAgent *agent = sb_agent_new(name.nickname);
+    SbAgent *agent = alone ? sb_agent_new(name.nickname) : NULL;
     SbApp *app = make_app(spanish);
     Thread thread;
     bool working = false;
@@ -219,8 +236,9 @@ int main(void) {
         working = R_SUCCEEDED(threadCreate(&thread, network_thread, agent, NULL, 0x40000, 0x2C, -2));
         if (working) threadStart(&thread);
     }
-    if (app) run(app, working, spanish);
+    if (app) run(app, working, alone, spanish);
     g_quit = true;
+    net_interrupt();
     if (working) {
         threadWaitForExit(&thread);
         threadClose(&thread);
@@ -228,6 +246,7 @@ int main(void) {
     if (app) sb_app_free(app);
     if (agent) sb_agent_free(agent);
     nifmExit();
-    if (module) start_module();
+    if (alone && (was_running || module_wanted())) start_module();
+    appletUnlockExit();
     return 0;
 }

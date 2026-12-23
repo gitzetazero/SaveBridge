@@ -7,6 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::mem;
 
 use savebridge_link::{
     Console, FileMeta, Key, Listing, MAX_FILES, Refusal, SaveId, SaveInfo, Told, is_local,
@@ -19,6 +20,8 @@ use crate::{
 };
 
 const CHUNK: usize = 64 * 1024;
+/// Read from a save each time that it is opened to send it.
+const BLOCK: usize = 256 * 1024;
 /// Folders inside folders in one save.
 const MAX_DEPTH: usize = 16;
 /// The console's error for a save that a game is using.
@@ -39,11 +42,33 @@ pub struct Store<P: Platform> {
     platform: P,
     config: Config,
     board: Board,
-    /// The save that is open for reading.
-    mounted: Option<SaveId>,
+    /// Part of a save that is being sent. The save itself is not open while
+    /// the network waits, because its game could not open it then.
+    block: Option<Block>,
+    /// Commit numbers when the PC last asked.
+    commits: Vec<(SaveId, u64)>,
+    /// The PC asked about these saves and has not said how they are.
+    asked: Vec<SaveId>,
+    received: u32,
     /// Names and sizes of the files on the card. There they are only numbered,
     /// so no name is too long or forbidden.
     staged: Vec<(String, u64)>,
+}
+
+struct Block {
+    id: SaveId,
+    path: String,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+impl Block {
+    /// What it has of a file from `offset`.
+    fn get(&self, id: &SaveId, path: &str, offset: u64) -> Option<&[u8]> {
+        let at = usize::try_from(offset.checked_sub(self.offset)?).ok()?;
+        let rest = self.data.get(at..).filter(|rest| !rest.is_empty())?;
+        (self.id == *id && self.path == path).then_some(rest)
+    }
 }
 
 fn refuse(code: u32) -> Refusal {
@@ -69,13 +94,19 @@ impl<P: Platform> Store<P> {
             ..Board::default()
         };
         platform.publish(&board);
-        Store {
+        let mut store = Store {
             platform,
             config,
             board,
-            mounted: None,
+            block: None,
+            commits: Vec::new(),
+            asked: Vec::new(),
+            received: 0,
             staged: Vec::new(),
-        }
+        };
+        // From a transfer that was cut. If it fails, the next one says so.
+        let _ = store.stage_clear();
+        store
     }
 
     pub fn config(&self) -> &Config {
@@ -91,6 +122,17 @@ impl<P: Platform> Store<P> {
         Ok(())
     }
 
+    /// Saves received since the last call.
+    pub fn take_received(&mut self) -> u32 {
+        mem::take(&mut self.received)
+    }
+
+    /// A game closed, so the PC has to look at its save again.
+    pub fn outdate(&mut self) {
+        self.board.games.iter_mut().for_each(|k| k.current = false);
+        self.publish();
+    }
+
     pub fn platform(&mut self) -> &mut P {
         &mut self.platform
     }
@@ -99,27 +141,27 @@ impl<P: Platform> Store<P> {
         self.platform.publish(&self.board);
     }
 
-    /// A game cannot start while its save is open here.
-    fn close(&mut self) {
-        if self.mounted.take().is_some() {
-            self.platform.unmount();
+    /// A game cannot open its save while it is open here, so this is asked
+    /// before each step, and the save is closed as soon as the game appears.
+    fn check_closed(&mut self, title: u64) -> Result<(), u32> {
+        match self.platform.open_title()? {
+            Some(open) if open == title => Err(IN_USE),
+            _ => Ok(()),
         }
     }
 
-    fn open(&mut self, id: &SaveId) -> Result<(), Refusal> {
-        if self.mounted.as_ref() != Some(id) {
-            self.close();
-            self.platform.mount(id, false).map_err(refuse)?;
-            self.mounted = Some(*id);
-        }
-        Ok(())
-    }
-
-    fn hash(&mut self, root: Root, path: &str) -> Result<([u8; 32], u64), u32> {
+    /// `save` is the title when the file is in an open save.
+    fn hash(&mut self, save: Option<u64>, path: &str) -> Result<([u8; 32], u64), u32> {
+        let root = if save.is_some() {
+            Root::Save
+        } else {
+            Root::Card
+        };
         let mut buf = vec![0; CHUNK];
         let mut hash = Sha256::new();
         let mut size = 0;
         loop {
+            save.map_or(Ok(()), |title| self.check_closed(title))?;
             let n = self.platform.read(root, path, size, &mut buf)?;
             if n == 0 {
                 return Ok((hash.finalize().into(), size));
@@ -129,10 +171,17 @@ impl<P: Platform> Store<P> {
         }
     }
 
-    fn walk(&mut self, folder: &str, depth: usize, out: &mut Listing) -> Result<(), Refusal> {
+    fn walk(
+        &mut self,
+        title: u64,
+        folder: &str,
+        depth: usize,
+        out: &mut Listing,
+    ) -> Result<(), Refusal> {
         if depth > MAX_DEPTH {
             return Err(Refusal::TooBig);
         }
+        self.check_closed(title).map_err(refuse)?;
         let entries = self.platform.list(Root::Save, &format!("/{folder}"));
         for e in entries.map_err(refuse)? {
             let path = match folder {
@@ -144,18 +193,46 @@ impl<P: Platform> Store<P> {
             }
             if e.dir {
                 out.dirs.push(path.clone());
-                self.walk(&path, depth + 1, out)?;
+                self.walk(title, &path, depth + 1, out)?;
             } else {
-                let (sha256, size) = self.hash(Root::Save, &format!("/{path}")).map_err(refuse)?;
+                let (sha256, size) = self
+                    .hash(Some(title), &format!("/{path}"))
+                    .map_err(refuse)?;
                 out.files.push(FileMeta { path, size, sha256 });
             }
         }
         Ok(())
     }
 
+    /// Reads up to all of `out` from a file of the open save.
+    fn read_block(
+        &mut self,
+        title: u64,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize, u32> {
+        let mut len = 0;
+        while len < out.len() {
+            self.check_closed(title)?;
+            let end = out.len().min(len + CHUNK);
+            let at = offset + len as u64;
+            let n = self
+                .platform
+                .read(Root::Save, path, at, &mut out[len..end])?;
+            if n == 0 {
+                break;
+            }
+            len += n;
+        }
+        Ok(len)
+    }
+
     /// Fills the open save. Nothing is permanent yet.
-    fn fill(&mut self, new: &Listing) -> Result<(), u32> {
+    fn fill(&mut self, title: u64, new: &Listing) -> Result<(), u32> {
+        self.check_closed(title)?;
         for e in self.platform.list(Root::Save, "/")? {
+            self.check_closed(title)?;
             let path = format!("/{}", e.name);
             if e.dir {
                 self.platform.remove_dir_all(Root::Save, &path)?;
@@ -175,14 +252,17 @@ impl<P: Platform> Store<P> {
         dirs.sort();
         dirs.dedup();
         for d in &dirs {
+            self.check_closed(title)?;
             self.platform.create_dir(Root::Save, &format!("/{d}"))?;
         }
         let mut buf = vec![0; CHUNK];
         for (n, (path, size)) in self.staged.clone().into_iter().enumerate() {
             let to = format!("/{path}");
+            self.check_closed(title)?;
             self.platform.create(Root::Save, &to, size)?;
             let mut at = 0;
             while at < size {
+                self.check_closed(title)?;
                 let read = self
                     .platform
                     .read(Root::Card, &stage_file(n), at, &mut buf)?;
@@ -222,10 +302,19 @@ impl<P: Platform> Console for Store<P> {
     }
 
     fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal> {
-        self.close();
         self.board.seen_ms = Some(self.platform.now_ms());
+        let saves = self.platform.saves().map_err(refuse);
+        if let Ok(saves) = &saves {
+            let commits: Vec<_> = saves.iter().map(|s| (s.id, s.commit)).collect();
+            for k in &mut self.board.games {
+                let find = |all: &[(SaveId, u64)]| all.iter().find(|c| c.0 == k.id).map(|c| c.1);
+                k.current &= find(&commits) == find(&self.commits);
+            }
+            self.asked = saves.iter().map(|s| s.id).collect();
+            self.commits = commits;
+        }
         self.publish();
-        self.platform.saves().map_err(refuse)
+        saves
     }
 
     fn game_open(&mut self, title: u64) -> Result<bool, Refusal> {
@@ -234,10 +323,10 @@ impl<P: Platform> Console for Store<P> {
     }
 
     fn listing(&mut self, id: &SaveId) -> Result<Listing, Refusal> {
-        self.open(id)?;
+        self.platform.mount(id, false).map_err(refuse)?;
         let mut out = Listing::default();
-        let done = self.walk("", 0, &mut out);
-        self.close();
+        let done = self.walk(id.title, "", 0, &mut out);
+        self.platform.unmount();
         done.map(|()| out)
     }
 
@@ -248,10 +337,27 @@ impl<P: Platform> Console for Store<P> {
         offset: u64,
         out: &mut [u8],
     ) -> Result<usize, Refusal> {
-        self.open(id)?;
-        self.platform
-            .read(Root::Save, &format!("/{path}"), offset, out)
-            .map_err(refuse)
+        let ready = self.block.as_ref().and_then(|b| b.get(id, path, offset));
+        if ready.is_none() {
+            // The memory of the last one is used again.
+            let mut data = self.block.take().map_or(Vec::new(), |b| b.data);
+            data.resize(BLOCK, 0);
+            self.platform.mount(id, false).map_err(refuse)?;
+            let read = self.read_block(id.title, &format!("/{path}"), offset, &mut data);
+            self.platform.unmount();
+            data.truncate(read.map_err(refuse)?);
+            self.block = Some(Block {
+                id: *id,
+                path: path.to_owned(),
+                offset,
+                data,
+            });
+        }
+        let ready = self.block.as_ref().and_then(|b| b.get(id, path, offset));
+        let ready = ready.unwrap_or_default();
+        let n = ready.len().min(out.len());
+        out[..n].copy_from_slice(&ready[..n]);
+        Ok(n)
     }
 
     fn stage_clear(&mut self) -> Result<(), Refusal> {
@@ -292,16 +398,16 @@ impl<P: Platform> Console for Store<P> {
     fn stage_listing(&mut self) -> Result<Listing, Refusal> {
         let mut out = Listing::default();
         for (n, (path, _)) in self.staged.clone().into_iter().enumerate() {
-            let (sha256, size) = self.hash(Root::Card, &stage_file(n)).map_err(refuse)?;
+            let (sha256, size) = self.hash(None, &stage_file(n)).map_err(refuse)?;
             out.files.push(FileMeta { path, size, sha256 });
         }
         Ok(out)
     }
 
     fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal> {
-        self.close();
+        self.block = None;
         self.platform.mount(id, true).map_err(refuse)?;
-        let mut done = self.fill(new).map_err(refuse);
+        let mut done = self.fill(id.title, new).map_err(refuse);
         if done.is_ok() {
             done = match self.game_open(id.title) {
                 Ok(false) => self.platform.commit().map_err(refuse),
@@ -321,12 +427,15 @@ impl<P: Platform> Console for Store<P> {
             Told::Received | Told::Sent => Some((told, at)),
             _ => before.as_ref().and_then(|k| k.moved),
         };
+        self.asked.retain(|a| a != id);
+        self.received += u32::from(told == Told::Received);
         games.retain(|k| k.id != *id);
         games.push(Known {
             id: *id,
             told,
             at,
             moved,
+            current: true,
         });
         games.sort_by_key(|k| k.id);
         // The PC repeats this every few seconds. The card is written only when
@@ -347,9 +456,13 @@ impl<P: Platform> Console for Store<P> {
     }
 
     fn idle(&mut self) {
-        self.close();
-        if self.board.progress.take().is_some() {
-            self.publish();
+        self.block = None;
+        // It left without saying how these are.
+        for k in &mut self.board.games {
+            k.current &= !self.asked.contains(&k.id);
         }
+        self.asked.clear();
+        self.board.progress = None;
+        self.publish();
     }
 }

@@ -38,6 +38,9 @@ pub struct Known {
     pub at: i64,
     /// The last copy: `Received` or `Sent`, and when.
     pub moved: Option<(Told, i64)>,
+    /// The PC said it about the save as it is now. It is not remembered.
+    #[serde(skip)]
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

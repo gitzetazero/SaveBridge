@@ -156,8 +156,8 @@ impl Lang {
                 "The save changed during the check. It will be tried again.",
             ),
             Status::CreateOnConsole => self.pick(
-                "Abre el juego una vez en la Switch para crear su partida.",
-                "Open the game once on the Switch to create its save.",
+                "Abre el juego una vez en la Switch para crear su partida. Si lo desactivaste en SaveBridge de la Switch, actívalo allí.",
+                "Open the game once on the Switch to create its save. If you turned it off in SaveBridge on the Switch, turn it on there.",
             ),
             Status::OtherUser => self.pick(
                 "Esta Switch no tiene partida del usuario que elegiste, pero sí de otro. En Ajustes, desactiva el juego y añádelo de nuevo para elegirlo.",

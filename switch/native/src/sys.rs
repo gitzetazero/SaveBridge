@@ -221,7 +221,7 @@ pub struct Sys {
     /// when a game closes, so the PC then reads the save again even if a game
     /// saved without changing that number.
     salt: u64,
-    open: Option<u64>,
+    pub open: Option<u64>,
 }
 
 impl Sys {

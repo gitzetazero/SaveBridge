@@ -47,6 +47,8 @@ pub struct Inner {
     pub boards: Vec<Board>,
     /// A save was committed with its game open.
     pub unsafe_commit: bool,
+    /// Operations with a save open after its game started. The game needs it.
+    pub held: usize,
 }
 
 #[derive(Clone, Default)]
@@ -63,6 +65,10 @@ impl Inner {
     fn step(&mut self) -> Result<(), u32> {
         if self.play_at == Some(self.operations) {
             self.open = Some(GAME.title);
+        }
+        let theirs = self.mounted.as_ref().map(|m| m.0.title);
+        if theirs.is_some() && theirs == self.open {
+            self.held += 1;
         }
         let on = self.cut_at.is_none_or(|n| self.operations < n);
         self.operations += 1;

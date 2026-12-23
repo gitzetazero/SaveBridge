@@ -60,6 +60,9 @@ bool sb_app_input(SbApp *a, int input, int x, int y);
 // new. `address` can be NULL.
 bool sb_app_draw(SbApp *a, const char *address, const char *problem, uint8_t *rgba);
 
+// The console's answer about a program that does not run.
+#define SBC_NO_PROCESS 0x20F
+
 // ---- Needed. Functions that return u32 give 0 or the console's error.
 
 enum { SBC_SAVE, SBC_CARD };

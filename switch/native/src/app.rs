@@ -145,7 +145,13 @@ impl SbApp {
                     State::Receiving(done, total)
                 }
                 _ if open == Some(game.title) => State::GameOpen,
-                (_, Some(known)) if known.told != Told::GameOpen => state(known.told),
+                // While the PC is there, only what it says now counts.
+                (_, Some(known))
+                    if known.told != Told::GameOpen
+                        && (known.current || self.model.pc != Pc::Connected) =>
+                {
+                    state(known.told)
+                }
                 _ => State::Unknown,
             };
             game.checked = urgent.and_then(|k| date(k.at));

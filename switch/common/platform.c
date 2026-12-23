@@ -6,8 +6,7 @@
 
 #include "savebridge.h"
 
-// PM's answer when no game is open.
-#define NO_PROCESS MAKERESULT(15, 1)
+#define NO_PROCESS SBC_NO_PROCESS
 #define PATH_NOT_FOUND MAKERESULT(2, 1)
 #define TOO_LONG MAKERESULT(Module_Libnx, LibnxError_BadInput)
 

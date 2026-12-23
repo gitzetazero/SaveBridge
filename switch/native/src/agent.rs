@@ -9,7 +9,7 @@ use core::{
 };
 
 use savebridge_console::{Board, Config, Loaded, Store};
-use savebridge_link::{Agent, Identity, Key, Told, discovery};
+use savebridge_link::{Agent, Identity, Key, discovery};
 
 use crate::sys::{Shared, Socket, Sys, now_ms, random, text};
 
@@ -58,9 +58,6 @@ pub struct SbAgent {
     agent: Agent<Store<Sys>>,
     public: Key,
     code: Option<String>,
-    /// The copies that were already told.
-    known: Option<i64>,
-    received: u32,
 }
 
 fn new(name: String) -> Option<SbAgent> {
@@ -78,26 +75,14 @@ fn new(name: String) -> Option<SbAgent> {
     });
     let store = Store::new(sys, config);
     let agent = Agent::new(store, identity, name, peer, enabled, random);
-    let mut new = SbAgent {
+    Some(SbAgent {
         agent,
         public,
         code: None,
-        known: None,
-        received: 0,
-    };
-    new.known = new.last_received();
-    Some(new)
+    })
 }
 
 impl SbAgent {
-    fn last_received(&self) -> Option<i64> {
-        BOARD.with(|b| {
-            let moved = b.games.iter().filter_map(|g| g.moved);
-            let received = moved.filter(|m| m.0 == Told::Received);
-            received.map(|m| m.1).max()
-        })
-    }
-
     fn obey(&mut self, order: Order) -> Result<(), u32> {
         match order {
             Order::Pair => self.code = Some(self.agent.begin_pairing()),
@@ -133,7 +118,12 @@ impl SbAgent {
             self.code = None;
         }
         let code = self.code.clone().zip(left.map(|left| now_ms() + left));
-        let open = self.agent.console().platform().watch();
+        let console = self.agent.console();
+        let before = console.platform().open;
+        let open = console.platform().watch();
+        if before.is_some() && before != open {
+            console.outdate();
+        }
         let config = self.agent.console().config();
         let (disabled, notices) = (config.disabled.clone(), config.notices);
         let linked = self.agent.peer().is_some();
@@ -147,11 +137,6 @@ impl SbAgent {
     fn serve(&mut self, socket: c_int) {
         // An error ends this connection only, and the PC tries again.
         let _ = self.agent.serve(Socket(socket));
-        let last = self.last_received();
-        if last > self.known {
-            self.received += 1;
-        }
-        self.known = last;
         self.tick();
     }
 }
@@ -238,7 +223,7 @@ pub unsafe extern "C" fn sb_agent_notices(_: *const SbAgent) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_agent_received(a: *mut SbAgent) -> u32 {
     // SAFETY: promised by the caller.
-    mem::take(&mut unsafe { &mut *a }.received)
+    unsafe { &mut *a }.agent.console().take_received()
 }
 
 /// # Safety
