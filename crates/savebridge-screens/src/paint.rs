@@ -147,8 +147,9 @@ fn lines(shape: Shape) -> Option<Path> {
 
 /// The teeth of the gear, wider than its other lines.
 fn teeth() -> Option<Path> {
+    const D: f32 = core::f32::consts::FRAC_1_SQRT_2;
     let mut p = PathBuilder::new();
-    for (x, y) in [(0.0, 1.0), (0.7071, 0.7071), (1.0, 0.0), (0.7071, -0.7071)] {
+    for (x, y) in [(0.0, 1.0), (D, D), (1.0, 0.0), (D, -D)] {
         for r in [-1.0, 1.0] {
             p.move_to(12.0 + x * 7.0 * r, 12.0 + y * 7.0 * r);
             p.line_to(12.0 + x * 10.4 * r, 12.0 + y * 10.4 * r);
@@ -213,12 +214,13 @@ pub fn fingerprint(icon: &Icon) -> u64 {
         return 0;
     }
     let mut hash = side;
-    for part in icon.rgba.chunks_exact(8) {
-        let word = u64::from_le_bytes(part.try_into().unwrap_or_default());
+    let (words, rest) = icon.rgba.as_chunks();
+    for word in words {
+        let word = u64::from_le_bytes(*word);
         hash = (hash.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
     // The last pixel, when the side is odd.
-    for &byte in icon.rgba.chunks_exact(8).remainder() {
+    for &byte in rest {
         hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
     hash.max(1)
@@ -272,7 +274,7 @@ fn fill(out: &mut [u8], r: Rect, [red, green, blue]: Color) {
         return;
     }
     let (start, bytes) = ((r.y * W + r.x) as usize * 4, r.w as usize * 4);
-    for px in out[start..start + bytes].chunks_exact_mut(4) {
+    for px in out[start..start + bytes].as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[red, green, blue, 255]);
     }
     for y in 1..r.h as usize {
@@ -289,8 +291,10 @@ fn stamp(out: &mut [u8], cover: &[u8], width: i32, part: Rect, x: i32, y: i32, c
     for row in seen.y..seen.y + seen.h {
         let from = ((row - y + part.y) * width + seen.x - x + part.x) as usize;
         let start = (row * W + seen.x) as usize * 4;
-        let pixels = out[start..start + seen.w as usize * 4].chunks_exact_mut(4);
-        for (px, &cover) in pixels.zip(&cover[from..from + seen.w as usize]) {
+        let pixels = out[start..start + seen.w as usize * 4]
+            .as_chunks_mut::<4>()
+            .0;
+        for (px, &cover) in pixels.iter_mut().zip(&cover[from..from + seen.w as usize]) {
             match cover {
                 0 => {}
                 255 => px[..3].copy_from_slice(&color),
@@ -401,9 +405,9 @@ impl Painter {
                     let r = r.clip();
                     for y in r.y..r.y + r.h {
                         let start = (y * W + r.x) as usize * 4;
-                        for px in out[start..start + r.w as usize * 4].chunks_exact_mut(4) {
+                        for px in out[start..start + r.w as usize * 4].as_chunks_mut::<4>().0 {
                             for c in &mut px[..3] {
-                                *c = (u32::from(*c) * 115 >> 8) as u8;
+                                *c = ((u32::from(*c) * 115) >> 8) as u8;
                             }
                         }
                     }

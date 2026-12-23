@@ -433,7 +433,7 @@ fn amber_is_only_for_a_decision() {
             new.pc = pc;
             new.games[0].state = state;
             let app = App::new(new);
-            let found = app.out.chunks_exact(4).any(|p| p == amber);
+            let found = app.out.as_chunks().0.contains(&amber);
             let expected = pc == Pc::Connected && state == State::Ask;
             assert_eq!(found, expected, "{pc:?} {state:?}");
         }
@@ -443,7 +443,7 @@ fn amber_is_only_for_a_decision() {
 #[test]
 fn it_draws_only_what_changed() {
     let mut app = App::new(model(2, 1));
-    assert!(app.out.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(app.out.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     app.out.fill(9);
     assert!(!app.draw());
     assert!(app.out.iter().all(|&b| b == 9));

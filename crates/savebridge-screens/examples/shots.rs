@@ -1,4 +1,4 @@
-//! Writes an image of every screen: cargo run --release --example shots -- FOLDER
+//! Writes an image of every screen: cargo run --release --example shots -- FOLDER [FONT...]
 
 use std::{fs::File, hint::black_box, io::BufWriter, path::Path, time::Instant};
 
@@ -9,8 +9,14 @@ const FONTS: [&str; 2] = [
     "C:/Windows/Fonts/msgothic.ttc",
 ];
 
+/// Other fonts can be given after the folder.
 fn fonts() -> Vec<Vec<u8>> {
-    FONTS.iter().filter_map(|f| std::fs::read(f).ok()).collect()
+    let given: Vec<String> = std::env::args().skip(2).collect();
+    let names = match given.is_empty() {
+        true => FONTS.map(String::from).to_vec(),
+        false => given,
+    };
+    names.iter().filter_map(|f| std::fs::read(f).ok()).collect()
 }
 
 fn at(day: u8, hour: u8, minute: u8) -> Moment {
@@ -112,7 +118,9 @@ type Shot = (&'static str, &'static [Input], fn(&mut Model));
 
 fn main() {
     use Input::*;
-    let folder = std::env::args().nth(1).expect("usage: shots FOLDER");
+    let folder = std::env::args()
+        .nth(1)
+        .expect("usage: shots FOLDER [FONT...]");
     let folder = Path::new(&folder);
     std::fs::create_dir_all(folder).unwrap();
     let many = |m: &mut Model| {
