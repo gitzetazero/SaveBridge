@@ -5,7 +5,7 @@ use std::{net::TcpStream, thread};
 use common::{identity, rng, sockets};
 use savebridge_link::{
     Channel, FileMeta, Fingerprint, Io, LinkError, Listing, MAX_DATA, MAX_MESSAGE, Mode, Refusal,
-    Request, Response, SaveId, SaveInfo, Session,
+    Request, Response, SaveId, SaveInfo, Session, User,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -63,28 +63,52 @@ fn message_round_trip() {
             version: 1,
             name: "PC".into(),
         },
-        Request::List,
+        Request::List { active: vec![id] },
+        Request::Stands(id),
+        Request::Catalog,
+        Request::Game(id.title),
         Request::Read(id),
         Request::Replace {
             id,
             expected: Some(fingerprint),
             new: l.clone(),
+            token: [9; 16],
         },
         Request::Commit,
     ] {
         round_trip(m);
     }
+    let info = SaveInfo {
+        id,
+        commit: 3,
+        capacity: 4,
+        journal: 5,
+        received: Some([8; 16]),
+    };
     for m in [
         Response::Hello {
             version: 1,
             name: "Switch".into(),
         },
-        Response::Saves(vec![SaveInfo {
-            id,
+        Response::Saves {
+            saves: vec![info.clone()],
+            off: vec![id.title],
+        },
+        Response::Catalog {
+            users: vec![User {
+                id: id.user,
+                name: "Ñu".into(),
+            }],
+            saves: vec![info],
+        },
+        Response::Stands {
             commit: 3,
-            capacity: 4,
-            journal: 5,
-        }]),
+            fingerprint: Some(fingerprint),
+        },
+        Response::Game {
+            name: "Juego".into(),
+            icon: 7,
+        },
         Response::Listing {
             commit: 3,
             listing: l,
@@ -99,6 +123,47 @@ fn message_round_trip() {
     ] {
         round_trip(m);
     }
+}
+
+/// Every version must understand it, to be able to say that it is another one.
+#[test]
+fn hello_is_encoded_as_in_version_1() {
+    let (mut a, mut b) = channels();
+    let bytes = [0, 1, 2, b'P', b'C'];
+    let name = || "PC".into();
+    a.send_raw(1, &bytes).unwrap();
+    assert_eq!(
+        b.recv::<Request>().unwrap(),
+        Request::Hello {
+            version: 1,
+            name: name()
+        }
+    );
+    a.send_raw(1, &bytes).unwrap();
+    assert_eq!(
+        b.recv::<Response>().unwrap(),
+        Response::Hello {
+            version: 1,
+            name: name()
+        }
+    );
+    let sent = |m: &dyn Fn(&mut Channel<TcpStream>)| {
+        let (mut a, mut b) = channels();
+        m(&mut a);
+        // The same bytes as a structure with those two fields after a number.
+        b.recv::<(u8, u16, String)>().unwrap()
+    };
+    let hello = (0, 1, name());
+    let q = Request::Hello {
+        version: 1,
+        name: name(),
+    };
+    assert_eq!(sent(&|a| a.send(&q).unwrap()), hello);
+    let r = Response::Hello {
+        version: 1,
+        name: name(),
+    };
+    assert_eq!(sent(&|a| a.send(&r).unwrap()), hello);
 }
 
 #[test]

@@ -4,8 +4,8 @@ use std::net::TcpStream;
 
 use common::{identity, rng};
 use savebridge_link::{
-    Agent, Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, Mode,
-    Refusal, Request, Response, SaveId, SaveInfo, Session, Told, VERSION, fake,
+    Agent, Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, MAX_ICON,
+    Mode, Refusal, Request, Response, SaveId, SaveInfo, Session, Told, VERSION, fake,
     fake::{FakeSwitch, ReplaceFault, Served},
     fits,
 };
@@ -18,6 +18,8 @@ const OTHER: SaveId = SaveId {
     title: 0x0100_0000_0000_2000,
     user: [1; 16],
 };
+
+const TOKEN: [u8; 16] = [5; 16];
 
 struct Setup {
     pc: Identity,
@@ -38,7 +40,7 @@ fn setup() -> Setup {
         own,
         "Switch".into(),
         Some(*pc.public()),
-        vec![GAME.title],
+        vec![OTHER.title],
         rng,
     );
     Setup {
@@ -116,7 +118,16 @@ fn begin(
     expected: Option<Fingerprint>,
     new: Listing,
 ) -> Response {
-    ask(c, Request::Replace { id, expected, new })
+    let token = TOKEN;
+    ask(
+        c,
+        Request::Replace {
+            id,
+            expected,
+            new,
+            token,
+        },
+    )
 }
 
 fn replace(
@@ -215,19 +226,163 @@ fn garbage_does_not_stop_the_agent() {
     }
 }
 
+fn no_game() -> Response {
+    let name = String::new();
+    Response::Game { name, icon: 0 }
+}
+
+fn ids(saves: &[SaveInfo]) -> Vec<SaveId> {
+    saves.iter().map(|s| s.id).collect()
+}
+
+/// Turned off by nobody, but the PC does not use it.
+const THIRD: SaveId = SaveId {
+    title: 0x0100_0000_0000_3000,
+    user: [1; 16],
+};
+
 #[test]
-fn lists_only_enabled_games() {
+fn lists_the_active_games_and_says_which_are_off() {
     let s = setup();
-    match ask(&mut s.connect(), Request::List) {
-        Response::Saves(saves) => {
-            assert_eq!(saves.iter().map(|i| i.id).collect::<Vec<_>>(), [GAME]);
-        }
+    let second = SaveId {
+        user: [2; 16],
+        ..GAME
+    };
+    s.switch.add_save(THIRD, &[("x", b"x")]);
+    s.switch.add_save(second, &[("x", b"x")]);
+    let active = vec![OTHER, GAME];
+    let list = Request::List {
+        active: active.clone(),
+    };
+    let Response::Saves { saves, off } = ask(&mut s.connect(), list) else {
+        panic!()
+    };
+    // Another user's save tells apart a game without saves.
+    assert_eq!(ids(&saves), [GAME, second]);
+    assert_eq!(off, [OTHER.title]);
+    assert_eq!(s.switch.active(), active);
+}
+
+#[test]
+fn the_catalog_has_every_save_and_user() {
+    let s = setup();
+    s.switch.add_save(THIRD, &[("x", b"x")]);
+    s.switch.name_user([1; 16], "Ana");
+    s.switch.set_limits(THIRD, 10, 20);
+    let Response::Catalog { users, saves } = ask(&mut s.connect(), Request::Catalog) else {
+        panic!()
+    };
+    assert_eq!(ids(&saves), [GAME, OTHER, THIRD]);
+    assert_eq!((saves[2].capacity, saves[2].journal), (10, 20));
+    assert_eq!(users[0].name, "Ana");
+    assert!(s.switch.active().is_empty());
+}
+
+fn game(c: &mut Channel<TcpStream>, title: u64) -> (String, Vec<u8>) {
+    let Response::Game { name, icon } = ask(c, Request::Game(title)) else {
+        panic!()
+    };
+    let mut got = Vec::new();
+    c.recv_data(icon.into(), &mut |d| {
+        got.extend_from_slice(d);
+        Ok(())
+    })
+    .unwrap();
+    (name, got)
+}
+
+#[test]
+fn a_game_has_name_and_picture() {
+    let s = setup();
+    let icon: Vec<u8> = (0..100_000).map(|i| (i % 251) as u8).collect();
+    s.switch.name_game(1, "Años", &icon);
+    s.switch.name_game(2, "Grande", &vec![1; MAX_ICON + 1]);
+    s.switch.name_game(3, "Justo", &vec![1; MAX_ICON]);
+    let mut c = s.connect();
+    assert_eq!(game(&mut c, 1), ("Años".into(), icon));
+    assert_eq!(game(&mut c, 2), ("Grande".into(), Vec::new()));
+    assert_eq!(game(&mut c, 3).1.len(), MAX_ICON);
+    assert_eq!(game(&mut c, 4), (String::new(), Vec::new()));
+}
+
+#[test]
+fn tells_which_save_is_there_without_sending_it() {
+    let s = setup();
+    let mut c = s.connect();
+    let Response::Stands { fingerprint, .. } = ask(&mut c, Request::Stands(GAME)) else {
+        panic!()
+    };
+    assert_eq!(fingerprint, s.fingerprint());
+    assert_eq!(s.switch.reads(), 0);
+    let off = ask(&mut c, Request::Stands(OTHER));
+    assert_eq!(off, refused(Refusal::NotEnabled));
+    s.switch.set_open(GAME.title, true);
+    let open = ask(&mut c, Request::Stands(GAME));
+    assert_eq!(open, refused(Refusal::GameOpen));
+}
+
+#[test]
+fn a_game_that_opens_while_it_is_checked_has_no_answer() {
+    let s = setup();
+    s.switch.after_listing(0, |s| s.set_open(GAME.title, true));
+    let r = ask(&mut s.connect(), Request::Stands(GAME));
+    assert_eq!(r, refused(Refusal::GameOpen));
+}
+
+/// The token of the last replacement, as the PC sees it.
+fn received(s: &Setup) -> Option<[u8; 16]> {
+    let active = vec![GAME];
+    match ask(&mut s.connect(), Request::List { active }) {
+        Response::Saves { saves, .. } => saves[0].received,
         other => panic!("{other:?}"),
     }
 }
 
 #[test]
-fn disabled_game_cannot_be_read_or_replaced() {
+fn a_replacement_is_remembered_only_if_it_was_made() {
+    let s = setup();
+    assert_eq!(received(&s), None);
+    s.switch.fail_replace(ReplaceFault::BeforeCommit);
+    replace(&mut s.connect(), s.fingerprint(), &[("a", b"new")]);
+    assert_eq!(received(&s), None);
+    s.switch.fail_replace(ReplaceFault::AfterCommit);
+    let r = replace(&mut s.connect(), s.fingerprint(), &[("a", b"new")]);
+    assert_eq!(r, refused(Refusal::Storage(2)));
+    assert_eq!(received(&s), Some(TOKEN));
+    s.switch.play(&GAME, "a", b"more");
+    assert_eq!(received(&s), Some(TOKEN));
+}
+
+#[test]
+fn another_version_is_told_apart() {
+    let s = setup();
+    let new = identity();
+    let greet = |mode, session| {
+        let mut c = Channel::connect(s.served.dial(), mode, session).unwrap();
+        let hello = Request::Hello {
+            version: 1,
+            name: "PC".into(),
+        };
+        let Response::Hello { version, .. } = ask(&mut c, hello) else {
+            panic!()
+        };
+        assert_eq!(version, VERSION);
+        // Nothing else is attended.
+        let _ = c.send(&Request::Catalog);
+        assert!(c.recv::<Response>().is_err());
+    };
+    greet(Mode::Sync, Session::sync(true, &s.pc, &s.key, rng).unwrap());
+    assert!(s.switch.outdated());
+    drop(s.connect());
+    assert!(!s.switch.outdated());
+    let code = s.served.agent().begin_pairing();
+    greet(Mode::Pair, Session::pair(true, &new, &code, rng).unwrap());
+    assert!(s.switch.outdated());
+    assert_eq!(s.known_peer(), Some(*s.pc.public()));
+}
+
+#[test]
+fn a_game_turned_off_cannot_be_read_or_replaced() {
     let s = setup();
     let mut c = s.connect();
     assert_eq!(
@@ -278,7 +433,7 @@ fn listing_too_long_to_send_is_refused() {
     s.switch.add_save(GAME, &files);
     let mut c = s.connect();
     assert_eq!(ask(&mut c, Request::Read(GAME)), refused(Refusal::TooBig));
-    assert!(matches!(ask(&mut c, Request::List), Response::Saves(_)));
+    assert_eq!(ask(&mut c, Request::Game(1)), no_game());
 }
 
 #[test]
@@ -369,7 +524,8 @@ fn saving_after_the_replace_is_noticed() {
     else {
         panic!()
     };
-    let Response::Saves(saves) = ask(&mut c, Request::List) else {
+    let active = vec![GAME];
+    let Response::Saves { saves, .. } = ask(&mut c, Request::List { active }) else {
         panic!()
     };
     assert_ne!(saves[0].commit, commit);
@@ -463,6 +619,7 @@ fn fits_counts_blocks() {
         commit: 0,
         capacity,
         journal,
+        received: None,
     };
     // Two files of one and two blocks plus one each, one folder, 64 in reserve.
     let mut l = listing(&[("a", b"1"), ("b", b"")]);
@@ -485,7 +642,7 @@ fn failed_replace_keeps_the_old_save() {
 }
 
 #[test]
-fn only_enabled_games_can_be_told_about() {
+fn games_turned_off_cannot_be_told_about() {
     let s = setup();
     let mut c = s.connect_as(&s.pc).unwrap();
     let mut tell = |id| {

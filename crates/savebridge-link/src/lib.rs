@@ -19,7 +19,7 @@ pub use agent::{Agent, Console, fits};
 pub use channel::{Channel, Io, MAX_DATA, MAX_MESSAGE};
 pub use error::{LinkError, Refusal};
 pub use message::{
-    FileMeta, Fingerprint, Listing, MAX_FILES, Request, Response, SaveId, SaveInfo, Told, VERSION,
-    is_local,
+    FileMeta, Fingerprint, Listing, MAX_FILES, MAX_ICON, Request, Response, SaveId, SaveInfo,
+    Token, Told, User, VERSION, is_local,
 };
 pub use session::{Identity, Key, Mode, Rng, Session, new_code};
