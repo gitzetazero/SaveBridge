@@ -4,8 +4,8 @@ use std::net::TcpStream;
 
 use common::{identity, rng};
 use savebridge_link::{
-    Agent, Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, Mode, Refusal,
-    Request, Response, SaveId, SaveInfo, Session, VERSION, fake,
+    Agent, Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, Mode,
+    Refusal, Request, Response, SaveId, SaveInfo, Session, VERSION, fake,
     fake::{FakeSwitch, ReplaceFault, Served},
     fits,
 };
@@ -278,6 +278,16 @@ fn listing_too_long_to_send_is_refused() {
     let mut c = s.connect();
     assert_eq!(ask(&mut c, Request::Read(GAME)), refused(Refusal::TooBig));
     assert!(matches!(ask(&mut c, Request::List), Response::Saves(_)));
+}
+
+#[test]
+fn too_many_files_are_refused() {
+    let s = setup();
+    let names: Vec<String> = (0..=MAX_FILES).map(|i| i.to_string()).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    s.switch.add_save(GAME, &files);
+    let r = ask(&mut s.connect(), Request::Read(GAME));
+    assert_eq!(r, refused(Refusal::TooBig));
 }
 
 #[test]

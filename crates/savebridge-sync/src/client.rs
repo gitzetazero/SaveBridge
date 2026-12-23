@@ -165,7 +165,12 @@ impl Client {
             expected,
             new,
         };
-        if self.ask(&request)? != Response::Ready {
+        self.0.send(&request).map_err(|e| match e {
+            // Nothing was sent, so the connection is still good.
+            LinkError::TooLong => Refusal::TooBig.into(),
+            other => other,
+        })?;
+        if self.answer()? != Response::Ready {
             return Err(LinkError::Protocol.into());
         }
         let mut buf = vec![0; 64 * 1024];

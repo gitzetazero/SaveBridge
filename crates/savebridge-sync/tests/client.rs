@@ -113,6 +113,7 @@ fn unsafe_names_write_nothing() {
         vec!["A", "a"],
         vec!["a", "A/b"],
         vec![".savebridge/history/x"],
+        vec!["Title_Name/x"],
     ] {
         let files: Vec<_> = names.iter().map(|n| (*n, one)).collect();
         c.switch.add_save(GAME, &files);

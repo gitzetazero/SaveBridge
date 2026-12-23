@@ -3,15 +3,21 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use savebridge_link::{
     Agent, Identity, Key, SaveId,
     fake::{self, FakeSwitch, Served},
 };
-use savebridge_sync::{Client, random};
+use savebridge_sync::{Client, SyncError, random};
 
 pub const GAME: SaveId = SaveId {
     title: 0x0100_2895_8464_8000,
@@ -111,5 +117,71 @@ pub fn console() -> Console {
 impl Console {
     pub fn connect(&self) -> Client {
         Client::connect(self.served.addr, &self.pc, &self.key, "PC").unwrap()
+    }
+
+    pub fn connect_through(&self, cutter: &Cutter) -> Result<Client, SyncError> {
+        Client::connect(cutter.addr, &self.pc, &self.key, "PC")
+    }
+}
+
+/// Passes on one connection and cuts it after a number of records, counting
+/// both directions.
+pub struct Cutter {
+    pub addr: SocketAddr,
+    cut: Arc<AtomicBool>,
+}
+
+impl Cutter {
+    pub fn new(target: SocketAddr, records: usize) -> Cutter {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cut = Arc::new(AtomicBool::new(false));
+        let was_cut = cut.clone();
+        thread::spawn(move || {
+            let mut pc = listener.accept().unwrap().0;
+            let mut console = TcpStream::connect(target).unwrap();
+            pc.set_nodelay(true).unwrap();
+            console.set_nodelay(true).unwrap();
+            let mut mode = [0];
+            pc.read_exact(&mut mode).unwrap();
+            console.write_all(&mode).unwrap();
+            let left = Arc::new(AtomicUsize::new(records));
+            for (from, to) in [(&pc, &console), (&console, &pc)] {
+                let (from, to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                let (left, cut) = (left.clone(), was_cut.clone());
+                thread::spawn(move || {
+                    if pass_records(&from, &to, &left).is_none() {
+                        cut.store(true, Ordering::SeqCst);
+                    }
+                    let _ = from.shutdown(Shutdown::Both);
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        Cutter { addr, cut }
+    }
+
+    pub fn was_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+}
+
+/// Returns `None` if a record was held back.
+fn pass_records(mut from: &TcpStream, mut to: &TcpStream, left: &AtomicUsize) -> Option<()> {
+    loop {
+        let mut record = vec![0; 2];
+        if from.read_exact(&mut record).is_err() {
+            return Some(());
+        }
+        let n = usize::from(u16::from_be_bytes([record[0], record[1]]));
+        record.resize(2 + n, 0);
+        if from.read_exact(&mut record[2..]).is_err() {
+            return Some(());
+        }
+        left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .ok()?;
+        if to.write_all(&record).is_err() {
+            return Some(());
+        }
     }
 }

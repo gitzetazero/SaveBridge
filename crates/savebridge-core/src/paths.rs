@@ -87,8 +87,10 @@ pub fn check_paths<'a>(
     let files: Vec<&str> = files.into_iter().collect();
     let dirs: Vec<&str> = dirs.into_iter().collect();
     for p in files.iter().chain(&dirs) {
-        // SaveBridge keeps its own data beside saves under this name.
-        let own = p.split('/').next().is_some_and(|c| key(c) == ".savebridge");
+        // The first is SaveBridge's own data. The second is not restored,
+        // because older archives describe the game there.
+        let first = key(p.split('/').next().unwrap_or(p));
+        let own = first == ".savebridge" || first == "title_name";
         if own || !is_safe(p, limits) {
             return Err(Error::Archive(format!("unsafe path {p:?}")));
         }

@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::fsutil;
@@ -12,12 +13,14 @@ use crate::fsutil;
 /// Replaced saves kept per destination.
 pub const KEEP_VERSIONS: usize = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VersionKind {
     /// The save that a transfer replaced.
+    #[default]
     Previous,
-    /// Data that appeared or changed while a transfer was interrupted.
-    /// Never deleted automatically.
+    /// Data that appeared or changed while a transfer was interrupted, or a
+    /// save the user chose not to use. Never deleted automatically.
     Conflict,
 }
 

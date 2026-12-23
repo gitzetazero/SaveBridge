@@ -77,6 +77,9 @@ struct Journal {
     transfer_id: String,
     manifest_sha256: String,
     placements: Vec<Placement>,
+    /// How the replaced saves are kept.
+    #[serde(default)]
+    keep: VersionKind,
     #[serde(default)]
     error: Option<String>,
 }
@@ -102,6 +105,8 @@ pub enum RecoveryOutcome {
 pub struct Recovery {
     pub transaction_id: String,
     pub outcome: RecoveryOutcome,
+    /// Save folders of the restore; empty if its journal cannot be read.
+    pub destinations: Vec<PathBuf>,
     /// Versions set aside because they were not part of the transfer.
     pub conflicts: Vec<PathBuf>,
 }
@@ -386,7 +391,7 @@ impl Transaction<'_> {
         for i in self.each() {
             let (dest, _, backup) = self.paths(i);
             if fsutil::exists(&backup)? {
-                history::keep(&dest, &backup, VersionKind::Previous, &self.journal.id)?;
+                history::keep(&dest, &backup, self.journal.keep, &self.journal.id)?;
             }
             self.remove_temporary(i)?;
             history::prune(&dest)?;
@@ -486,7 +491,17 @@ pub fn receive_titles(
     resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
     state_root: &Path,
 ) -> Result<Receipt> {
-    receive_titles_with_hook(archive, resolve, state_root, &mut |_| Ok(()))
+    receive_titles_keeping(archive, resolve, state_root, VersionKind::Previous)
+}
+
+/// Like [`receive_titles`], but keeps the replaced saves as `keep`.
+pub fn receive_titles_keeping(
+    archive: &mut Archive,
+    resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
+    state_root: &Path,
+    keep: VersionKind,
+) -> Result<Receipt> {
+    receive_titles_with_hook(archive, resolve, state_root, keep, &mut |_| Ok(()))
 }
 
 #[doc(hidden)]
@@ -494,6 +509,7 @@ pub fn receive_titles_with_hook(
     archive: &mut Archive,
     resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
     state_root: &Path,
+    keep: VersionKind,
     hook: Hook,
 ) -> Result<Receipt> {
     let titles = archive.manifest().titles.clone();
@@ -552,6 +568,7 @@ pub fn receive_titles_with_hook(
             transfer_id: archive.manifest().transfer_id.clone(),
             manifest_sha256: archive.manifest_sha256().to_owned(),
             placements,
+            keep,
             error: None,
         },
         path: &path,
@@ -585,9 +602,11 @@ pub fn recover(state_root: &Path) -> Result<Vec<Recovery>> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut conflicts = Vec::new();
+        let mut destinations = Vec::new();
         let outcome = match read_journal(&path) {
             Err(e) => RecoveryOutcome::Pending(e),
             Ok(journal) => {
+                destinations.extend(journal.placements.iter().map(|p| p.destination.clone()));
                 let missing = journal
                     .placements
                     .iter()
@@ -615,6 +634,7 @@ pub fn recover(state_root: &Path) -> Result<Vec<Recovery>> {
         out.push(Recovery {
             transaction_id,
             outcome,
+            destinations,
             conflicts,
         });
     }

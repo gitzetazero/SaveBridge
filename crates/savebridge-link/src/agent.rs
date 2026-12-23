@@ -208,6 +208,9 @@ impl<C: Console> Agent<C> {
         let commit = self.info(id)?.commit;
         self.check_closed(id)?;
         let listing = self.console.listing(&id)?.without_local_files();
+        if listing.files.len() > MAX_FILES || listing.dirs.len() > MAX_FILES {
+            return Err(Refusal::TooBig.into());
+        }
         let sent = c.send(&Response::Listing {
             commit,
             listing: listing.clone(),
