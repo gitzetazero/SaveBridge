@@ -56,7 +56,8 @@ jobs:
         working-directory: switch/probe/crypto
         env:
           RUSTFLAGS: -C relocation-model=pic
-        run: cargo build --locked --release --lib --target aarch64-unknown-none
+        # Static library only: LTO then rebuilds the precompiled core as relocatable code.
+        run: cargo rustc --locked --release --lib --crate-type staticlib --target aarch64-unknown-none
       - name: Build the app
         run: docker run --rm -v "$PWD:/src" -w /src/switch/probe/app "$DEVKIT" make
       - name: Collect files
