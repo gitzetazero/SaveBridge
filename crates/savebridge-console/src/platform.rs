@@ -1,6 +1,6 @@
 use alloc::{string::String, vec::Vec};
 
-use savebridge_link::{SaveId, SaveInfo};
+use savebridge_link::{SaveId, SaveInfo, User};
 
 use crate::Board;
 
@@ -26,7 +26,11 @@ pub trait Platform {
     fn now_ms(&self) -> u64;
     /// Seconds since 1970, as shown by the console's clock.
     fn time(&self) -> i64;
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, u32>;
+    /// The saves of these games, or all of them. `received` is not used.
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, u32>;
+    fn users(&mut self) -> Result<Vec<User>, u32>;
+    /// Name and picture (JPEG) of a game. Both can be empty.
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), u32>;
     /// The game that is open or suspended.
     fn open_title(&mut self) -> Result<Option<u64>, u32>;
 

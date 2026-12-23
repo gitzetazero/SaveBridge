@@ -6,11 +6,10 @@ extern crate alloc;
 
 mod config;
 mod platform;
+mod salts;
 mod store;
 
 pub use config::{Config, Known, Loaded, Peer};
 pub use platform::{Entry, Platform, Root};
+pub use salts::Salts;
 pub use store::{Board, Store};
-
-/// Games whose saves were checked to work on both devices.
-pub const GAMES: &[(u64, &str)] = &[(0x0100_2895_8464_8000, "Pokémon Pokopia")];

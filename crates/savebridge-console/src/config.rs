@@ -2,11 +2,11 @@
 
 use alloc::{format, string::String, vec, vec::Vec};
 
-use savebridge_link::{Key, SaveId, Told};
+use savebridge_link::{Key, SaveId, Token, Told};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::{GAMES, Platform, Root};
+use crate::{Platform, Root};
 
 pub const FOLDER: &str = "/config/SaveBridge";
 const MAGIC: &[u8] = b"SBF1";
@@ -25,12 +25,12 @@ pub struct Config {
     /// Private key of this console.
     pub identity: Key,
     pub peer: Option<Peer>,
-    /// Known games that the user turned off.
+    /// Games that the user turned off.
     pub disabled: Vec<u64>,
     pub notices: bool,
 }
 
-/// What the PC last said about a game.
+/// A save that the PC keeps in sync, and what it last said about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
     pub id: SaveId,
@@ -77,11 +77,6 @@ impl Config {
     pub fn save(&self, p: &mut impl Platform) -> Result<(), u32> {
         save(p, "config", self)
     }
-
-    pub fn enabled(&self) -> Vec<u64> {
-        let all = GAMES.iter().map(|g| g.0);
-        all.filter(|t| !self.disabled.contains(t)).collect()
-    }
 }
 
 /// Only for the screen, so anything wrong means that nothing is known.
@@ -94,6 +89,22 @@ pub(crate) fn load_known(p: &mut impl Platform) -> Vec<Known> {
 
 pub(crate) fn save_known(p: &mut impl Platform, known: &[Known]) -> Result<(), u32> {
     save(p, "games", &known)
+}
+
+/// The last replacement of each save. Without them, the PC asks when it could
+/// have known.
+pub(crate) fn load_received(p: &mut impl Platform) -> Vec<(SaveId, Token)> {
+    load(p, "received")
+        .ok()
+        .and_then(|(r, _)| r)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_received(
+    p: &mut impl Platform,
+    received: &[(SaveId, Token)],
+) -> Result<(), u32> {
+    save(p, "received", &received)
 }
 
 fn read_all(p: &mut impl Platform, path: &str) -> Result<Vec<u8>, u32> {

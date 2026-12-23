@@ -7,7 +7,7 @@ use std::{
 };
 
 use savebridge_core::write_json;
-use savebridge_link::{Fingerprint, SaveId};
+use savebridge_link::{Fingerprint, SaveId, Token};
 use serde::{Deserialize, Serialize};
 
 use crate::{Side, SyncError};
@@ -33,6 +33,9 @@ pub struct GameState {
     /// Commit number and fingerprint of the console save copied to this PC.
     pub switch: Option<(u64, Fingerprint)>,
     pub choice: Option<Choice>,
+    /// What was sent to the console without knowing yet if it arrived.
+    #[serde(default)]
+    pub sending: Option<(Token, Fingerprint)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

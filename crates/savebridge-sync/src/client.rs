@@ -10,21 +10,43 @@ use std::{
 
 use savebridge_core::{Limits, check_paths, inventory};
 use savebridge_link::{
-    Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, Mode, Refusal,
-    Request, Response, SaveId, SaveInfo, Session, Told, VERSION,
+    Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, MAX_ICON, Mode,
+    Refusal, Request, Response, SaveId, SaveInfo, Session, Token, Told, User, VERSION,
 };
 
 use crate::{SyncError, random};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// For what makes the console read whole saves or all of them.
+const LONG_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct PairedConsole {
     pub key: Key,
     pub name: String,
 }
 
-pub struct Client(Channel<TcpStream>);
+/// What [`Client::saves`] knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saves {
+    /// Those of the active games, also of other users.
+    pub saves: Vec<SaveInfo>,
+    /// Games that were turned off on the console.
+    pub off: Vec<u64>,
+}
+
+/// Everything that the console could keep in sync.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub users: Vec<User>,
+    pub saves: Vec<SaveInfo>,
+}
+
+pub struct Client {
+    channel: Channel<TcpStream>,
+    /// The same connection, to change how long it waits.
+    socket: TcpStream,
+}
 
 fn open(
     addr: SocketAddr,
@@ -36,13 +58,16 @@ fn open(
     io.set_read_timeout(Some(TIMEOUT))?;
     io.set_write_timeout(Some(TIMEOUT))?;
     io.set_nodelay(true)?;
-    let mut client = Client(Channel::connect(io, mode, session)?);
+    let socket = io.try_clone()?;
+    let channel = Channel::connect(io, mode, session)?;
+    let mut client = Client { channel, socket };
     let hello = Request::Hello {
         version: VERSION,
         name: name.into(),
     };
     match client.ask(&hello)? {
         Response::Hello { version, name } if version == VERSION => Ok((client, name)),
+        Response::Hello { version, .. } => Err(LinkError::Version(version).into()),
         _ => Err(LinkError::Protocol.into()),
     }
 }
@@ -58,7 +83,7 @@ pub fn pair(
     let session = Session::pair(true, own, code, random)?;
     let (client, name) = open(addr, Mode::Pair, session, name)?;
     Ok(PairedConsole {
-        key: client.0.peer(),
+        key: client.channel.peer(),
         name,
     })
 }
@@ -76,25 +101,76 @@ impl Client {
 
     /// Key of the console at the other end.
     pub fn console(&self) -> Key {
-        self.0.peer()
+        self.channel.peer()
     }
 
     fn ask(&mut self, request: &Request) -> Result<Response, SyncError> {
-        self.0.send(request)?;
+        self.channel.send(request)?;
         self.answer()
     }
 
+    /// Like `ask`, for what the console needs a while to answer.
+    fn ask_long(&mut self, request: &Request) -> Result<Response, SyncError> {
+        self.channel.send(request)?;
+        self.answer_long()
+    }
+
+    fn answer_long(&mut self) -> Result<Response, SyncError> {
+        let wait = |time| self.socket.set_read_timeout(Some(time));
+        wait(LONG_TIMEOUT).map_err(|_| LinkError::Io)?;
+        let answer = self.answer();
+        let wait = |time| self.socket.set_read_timeout(Some(time));
+        wait(TIMEOUT).map_err(|_| LinkError::Io)?;
+        answer
+    }
+
     fn answer(&mut self) -> Result<Response, SyncError> {
-        match self.0.recv()? {
+        match self.channel.recv()? {
             Response::Refused(r) => Err(r.into()),
             other => Ok(other),
         }
     }
 
-    /// Saves of the games enabled on the console.
-    pub fn saves(&mut self) -> Result<Vec<SaveInfo>, SyncError> {
-        match self.ask(&Request::List)? {
-            Response::Saves(saves) => Ok(saves),
+    /// `active` are the saves that this PC keeps in sync. The console shows
+    /// them.
+    pub fn saves(&mut self, active: &[SaveId]) -> Result<Saves, SyncError> {
+        let active = active.to_vec();
+        match self.ask_long(&Request::List { active })? {
+            Response::Saves { saves, off } => Ok(Saves { saves, off }),
+            _ => Err(LinkError::Protocol.into()),
+        }
+    }
+
+    pub fn catalog(&mut self) -> Result<Catalog, SyncError> {
+        match self.ask_long(&Request::Catalog)? {
+            Response::Catalog { users, saves } => Ok(Catalog { users, saves }),
+            _ => Err(LinkError::Protocol.into()),
+        }
+    }
+
+    /// Name and picture (JPEG) of a game. Both can be empty.
+    pub fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), SyncError> {
+        let Response::Game { name, icon } = self.ask(&Request::Game(title))? else {
+            return Err(LinkError::Protocol.into());
+        };
+        if icon as usize > MAX_ICON {
+            return Err(LinkError::TooLong.into());
+        }
+        let mut picture = Vec::with_capacity(icon as usize);
+        self.channel.recv_data(icon.into(), &mut |data| {
+            picture.extend_from_slice(data);
+            Ok(())
+        })?;
+        Ok((name, picture))
+    }
+
+    /// Commit number and fingerprint of a save, without copying it.
+    pub fn stands(&mut self, id: &SaveId) -> Result<(u64, Option<Fingerprint>), SyncError> {
+        match self.ask_long(&Request::Stands(*id))? {
+            Response::Stands {
+                commit,
+                fingerprint,
+            } => Ok((commit, fingerprint)),
             _ => Err(LinkError::Protocol.into()),
         }
     }
@@ -113,7 +189,7 @@ impl Client {
         into: &Path,
     ) -> Result<(u64, Option<Fingerprint>), SyncError> {
         let limits = Limits::default();
-        let Response::Listing { commit, listing } = self.ask(&Request::Read(*id))? else {
+        let Response::Listing { commit, listing } = self.ask_long(&Request::Read(*id))? else {
             return Err(LinkError::Protocol.into());
         };
         let total = listing
@@ -134,7 +210,7 @@ impl Client {
                     Err(e) => problem = Some(e.into()),
                 }
             }
-            self.0.recv_data(f.size, &mut |data| {
+            self.channel.recv_data(f.size, &mut |data| {
                 if let Some(file) = &mut out
                     && let Err(e) = file.write_all(data)
                 {
@@ -144,7 +220,7 @@ impl Client {
                 Ok(())
             })?;
         }
-        let Response::ReadDone { commit: after } = self.answer()? else {
+        let Response::ReadDone { commit: after } = self.answer_long()? else {
             return Err(LinkError::Protocol.into());
         };
         if let Some(e) = problem {
@@ -161,12 +237,14 @@ impl Client {
     }
 
     /// Replaces a save with the content of `from`, but only if the console
-    /// still has the save `expected`. Returns what the console read back.
+    /// still has the save `expected`. Once it is done, the console shows
+    /// `token` in the list of saves. Returns what it read back.
     pub fn replace(
         &mut self,
         id: &SaveId,
         expected: Option<Fingerprint>,
         from: &Path,
+        token: Token,
     ) -> Result<(u64, Fingerprint), SyncError> {
         let new = folder_listing(from)?;
         let files = new.files.clone();
@@ -174,13 +252,14 @@ impl Client {
             id: *id,
             expected,
             new,
+            token,
         };
-        self.0.send(&request).map_err(|e| match e {
+        self.channel.send(&request).map_err(|e| match e {
             // Nothing was sent, so the connection is still good.
             LinkError::TooLong => Refusal::TooBig.into(),
             other => other,
         })?;
-        if self.answer()? != Response::Ready {
+        if self.answer_long()? != Response::Ready {
             return Err(LinkError::Protocol.into());
         }
         let mut buf = vec![0; 64 * 1024];
@@ -199,11 +278,11 @@ impl Client {
                         want
                     }
                 };
-                self.0.send_data(&buf[..n])?;
+                self.channel.send_data(&buf[..n])?;
                 left -= n as u64;
             }
         }
-        match self.ask(&Request::Commit)? {
+        match self.ask_long(&Request::Commit)? {
             Response::Replaced {
                 commit,
                 fingerprint,

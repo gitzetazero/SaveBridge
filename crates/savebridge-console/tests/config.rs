@@ -1,7 +1,8 @@
 mod common;
 
 use common::*;
-use savebridge_console::{Config, Loaded, Peer};
+use savebridge_console::{Config, Loaded, Peer, Store};
+use savebridge_link::Told;
 
 fn load(sim: &Sim) -> (Config, Loaded) {
     Config::load(&mut sim.clone(), [9; 32]).unwrap()
@@ -70,6 +71,36 @@ fn a_cut_while_saving_leaves_the_old_or_the_new() {
             break;
         }
     }
+}
+
+/// Made by the published version 0.1.0.
+const OLD_CONFIG: &str = "53424631cb016c2b969f0e1940f1683bd146ef25d40fd7139e2bff58aeb763fe71d0937205050505\
+    05050505050505050505050505050505050505050505050505050505010707070707070707070707\
+    070707070707070707070707070707070707070707054d6920504301808092a3d8928a800100";
+const OLD_GAMES: &str = "53424631fffef657bb36cd5e8265aaae5bc412f6aaab0ed0f4f39154140fbf68b4d50f5401808092\
+    a3d8928a8001010101010101010101010101010101010280c49fd50c010280c49fd50c";
+
+fn bytes(hex: &str) -> Vec<u8> {
+    let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+    (0..hex.len()).step_by(2).map(byte).collect()
+}
+
+#[test]
+fn files_of_version_0_1_are_read() {
+    let sim = Sim::default();
+    for (name, hex) in [("config", OLD_CONFIG), ("games", OLD_GAMES)] {
+        let file = format!("/config/SaveBridge/{name}");
+        sim.inner().card.insert(file, Some(bytes(hex)));
+    }
+    let (config, state) = load(&sim);
+    assert_eq!(state, Loaded::Ok);
+    let peer = config.peer.clone().unwrap();
+    assert_eq!((peer.key, peer.name.as_str()), ([7; 32], "Mi PC"));
+    assert_eq!((config.identity, config.notices), ([5; 32], false));
+    assert_eq!(config.disabled, [GAME.title]);
+    Store::new(sim.clone(), config);
+    let games = sim.board().games;
+    assert_eq!((games[0].id, games[0].told), (GAME, Told::Received));
 }
 
 #[test]
