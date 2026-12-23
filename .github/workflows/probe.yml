@@ -60,13 +60,25 @@ jobs:
         run: cargo rustc --locked --release --lib --crate-type staticlib --target aarch64-unknown-none
       - name: Build the app
         run: docker run --rm -v "$PWD:/src" -w /src/switch/probe/app "$DEVKIT" make
+      - name: Build the module
+        run: docker run --rm -v "$PWD:/src" -w /src/switch/probe/module "$DEVKIT" make
       - name: Collect files
         run: |
           mkdir -p out/switch
           cp switch/probe/app/savebridge-probe.nro out/switch/
+          module=out-module/atmosphere/contents/4200000000005B01
+          mkdir -p "$module/flags"
+          cp switch/probe/module/exefs.nsp "$module/"
+          touch "$module/flags/boot2.flag"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: savebridge-probe
           path: out/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: savebridge-probe-module
+          path: out-module/
           if-no-files-found: error
           retention-days: 14
