@@ -189,8 +189,8 @@ impl Console for FakeSwitch {
         self.inner().now_ms
     }
 
-    fn save_peer(&mut self, peer: Option<&Key>) -> Result<(), Refusal> {
-        self.inner().peer = peer.copied();
+    fn save_peer(&mut self, peer: Option<(&Key, &str)>) -> Result<(), Refusal> {
+        self.inner().peer = peer.map(|(key, _)| *key);
         Ok(())
     }
 

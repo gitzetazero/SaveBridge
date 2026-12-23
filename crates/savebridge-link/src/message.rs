@@ -86,7 +86,8 @@ impl Listing {
     }
 }
 
-pub(crate) fn is_local(path: &str) -> bool {
+/// True for a file that belongs to one device, not to the save.
+pub fn is_local(path: &str) -> bool {
     LOCAL_FILES.iter().any(|l| l.eq_ignore_ascii_case(path))
 }
 
