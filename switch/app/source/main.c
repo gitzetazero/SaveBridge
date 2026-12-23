@@ -208,9 +208,6 @@ int main(void) {
     bool spanish = speaks_spanish();
     SetSysDeviceNickName name = console_name();
     nifmInitialize(NifmServiceType_User);
-    // A game must not be replaced while the console is falling asleep, and the
-    // screen must stay on while a save arrives.
-    appletSetMediaPlaybackState(true);
 
     SbAgent *agent = sb_agent_new(name.nickname);
     SbApp *app = make_app(spanish);
@@ -230,7 +227,6 @@ int main(void) {
     }
     if (app) sb_app_free(app);
     if (agent) sb_agent_free(agent);
-    appletSetMediaPlaybackState(false);
     nifmExit();
     if (module) start_module();
     return 0;

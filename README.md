@@ -5,29 +5,33 @@
 Keeps the latest save on both your Nintendo Switch and your PC emulator, over the local network and
 without a cloud.
 
-> **Status: early development. There is no release yet.**
-> The Windows app works with a simulated console. The Switch app does not exist yet, so it cannot
-> sync with a real one. Keep your own backups.
+> **Status: first test version.** It works between the real programs and a simulated console, but has
+> barely been used on real ones. Keep your own backups.
 
-## How it will work
+**[Download](https://github.com/gitzetazero/SaveBridge/releases)** ·
+[How to install](docs/INSTALL.md) · [Cómo instalarlo](docs/INSTALAR.md)
 
-SaveBridge runs in the background on both devices. When both are on, the one that is behind receives
-the latest save. If you played on both since the last time, it asks which save to use and keeps the
-other. Transfers are encrypted, and only paired devices are accepted.
+## How it works
 
-## State of each part
+SaveBridge runs in the background on both devices. When both are on and in the same network, the one
+that is behind receives the latest save. If you played on both since the last time, the PC asks which
+save to use and keeps the other. Transfers are encrypted, and only linked devices are accepted.
 
-| Part | State |
-|---|---|
-| Restoring a save without losing the old one | Done, with automated tests |
-| Pairing, encryption and sync decisions | Done, tested against a simulated console |
-| Access to saves on a real console | Tried with a [test program](docs/SWITCH-PROBE.md); not part of the app yet |
-| Windows app and Fritchii support | Works in the demo, against a simulated console |
-| Switch app and background module | Not started |
+- A save is never replaced while its game is open.
+- The save that is replaced is kept on the PC. The last 5 versions can be restored.
+- A console that sleeps has no network, so both have to be awake for some seconds.
+
+## What it needs
+
+- A Nintendo Switch with [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere).
+- A PC with Windows 10 or 11 and the Fritchii emulator.
+- Pokémon Pokopia. It is the only game for now, because each one has to be checked on both sides.
+
+See [what was tested](docs/COMPATIBILITY.md).
 
 ## Code
 
-Everything is written in Rust, except the thin C layer of the console test program.
+Everything is written in Rust, except the thin C layer that talks to the console.
 
 | Folder | Contents |
 |---|---|
@@ -35,30 +39,26 @@ Everything is written in Rust, except the thin C layer of the console test progr
 | [`crates/savebridge-link`](crates/savebridge-link) | Encryption, messages and the console's side. Runs without an operating system |
 | [`crates/savebridge-sync`](crates/savebridge-sync) | The PC's side: finds the console, decides and synchronizes |
 | [`crates/savebridge-pc`](crates/savebridge-pc) | The Windows app: window, icon beside the clock and Fritchii support |
-| [`switch/probe`](switch/probe) | Test program for a real console |
+| [`crates/savebridge-console`](crates/savebridge-console) | Reads and replaces saves on the console, and keeps its settings |
+| [`crates/savebridge-screens`](crates/savebridge-screens) | The screens of the console app |
+| [`switch`](switch) | The console app, the background agent and what both share |
 
 More detail: [restoring saves](docs/RUST-CORE.md), [sync protocol](docs/SYNC-PROTOCOL.md),
 [security](docs/SECURITY.md), [compatibility](docs/COMPATIBILITY.md).
 
-## Try the Windows app
-
-```sh
-cargo run -p savebridge-pc -- --demo
-```
-
-The demo simulates the Switch and the saves, and touches nothing else on the PC. GitHub Actions also
-builds `SaveBridge.exe`: open the latest run of *Tests* and download the `SaveBridge-Windows` artifact.
-
-Building needs Rust with Microsoft's C++ build tools.
-
-## Tests
+## Build and test
 
 ```sh
 cargo test
+cargo run -p savebridge-pc -- --demo
 ```
 
-GitHub Actions runs the tests on Windows for every change, along with
-clippy, a formatting check and a build of the console code.
+The demo simulates the Switch and the saves, and touches nothing else on the PC. Building needs Rust
+with Microsoft's C++ build tools.
+
+GitHub Actions runs the tests and builds both programs for every change. The console ones need
+devkitPro, so [the workflow](.github/workflows/build.yml) is the way to build them. A tag such as
+`v0.1.0` publishes a release.
 
 ## License and credits
 

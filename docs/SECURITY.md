@@ -1,7 +1,6 @@
 # Security
 
-SaveBridge is in early development and has no release yet. This describes the code in
-this repository.
+SaveBridge is in early development. This describes the code in this repository.
 
 ## Rules
 
@@ -13,6 +12,8 @@ this repository.
   Paths that leave the save folder, names reserved by Windows and links are rejected.
 - **The PC's key is encrypted by Windows** for the user's account. Programs that run as that user can
   still ask Windows for it.
+- **The console's key is not encrypted.** It is on the SD card, in `config/SaveBridge`. Whoever copies it
+  can pretend to be that console. If you lose the card, unlink the Switch on the PC.
 - **No cloud.** Devices talk only over the local network. Do not forward the ports to the Internet.
 
 ## Not done yet
@@ -20,7 +21,7 @@ this repository.
 - Nobody outside the project has reviewed the security. The encryption comes from the
   [`snow`](https://github.com/mcginty/snow) library, which has not had a formal audit either.
 - Interrupted restores are tested by stopping them at each step, not by cutting the power of a PC.
-- None of the synchronization code has run on a real console.
+- The console programs have barely run on a real console.
 
 ## Reporting a problem
 
