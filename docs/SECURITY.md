@@ -21,7 +21,7 @@ SaveBridge is in early development. This describes the code in this repository.
 - Nobody outside the project has reviewed the security. The encryption comes from the
   [`snow`](https://github.com/mcginty/snow) library, which has not had a formal audit either.
 - Interrupted restores are tested by stopping them at each step, not by cutting the power of a PC.
-- The console programs have barely run on a real console.
+- The console programs have only run on one real console.
 
 ## Reporting a problem
 

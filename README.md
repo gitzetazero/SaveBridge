@@ -5,8 +5,8 @@
 Keeps the latest save on both your Nintendo Switch and your PC emulator, over the local network and
 without a cloud.
 
-> **Status: first test version.** It works between the real programs and a simulated console, but has
-> barely been used on real ones. Keep your own backups.
+> **Status: first test version.** It has only been tried on one console and one PC. Keep your own
+> backups.
 
 **[Download](https://github.com/gitzetazero/SaveBridge/releases)** ·
 [How to install](docs/INSTALL.md) · [Cómo instalarlo](docs/INSTALAR.md)

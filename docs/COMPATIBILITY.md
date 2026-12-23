@@ -4,9 +4,9 @@ The first version is for testing. This is what has been checked so far.
 
 | Target | Evidence | Status |
 |---|---|---|
-| Fritchii | One portable Windows install of v6.5 inspected on 2026-12-23. Saves are plain files in `user/nand/user/save/0000000000000000/<profile id>/<title id>/`, with an emulator file `.yuzu_save_size` | Found by the Windows app on that install. Synchronizing with it was only tested with copies |
+| Fritchii | One portable Windows install of v6.5 inspected on 2026-12-23. Saves are plain files in `user/nand/user/save/0000000000000000/<profile id>/<title id>/`, with an emulator file `.yuzu_save_size` | Works with SaveBridge 0.1.0 on that install, reported by the tester on 2026-12-23 |
 | Ounce2NX runtime saves | Its README and usage, GUI and FAQ pages do not say which title ID a converted game uses or whether its saves match other platforms (read 2026-12-23). The tested console used `0100289584648000` for Pokopia, and Fritchii `0400A3A01EE4C000` | Unverified; validate title IDs, owner/profile and save compatibility on hardware |
-| Switch 1 with Atmosphère | A test program that used the same steps, see below | SaveBridge itself was not tried yet |
+| Switch 1 with Atmosphère | One console with SaveBridge 0.1.0, reported by the tester on 2026-12-23 | Works with Pokémon Pokopia. The firmware version was not recorded |
 | Other emulators | None | Not checked. Do not assume they use the same folders |
 
 ## Tested on a console
@@ -23,7 +23,8 @@ Each power cut was tried once.
 | Power cut while committing | A whole save stays |
 | Sending 8 MB encrypted, there and back | About 3 seconds |
 
-Not tried yet: the background agent, sleeping and waking, and finding the console without its address.
+The tester was then given SaveBridge 0.1.0, with steps for linking, copying in both directions, the
+background agent and sleeping, and reported that everything worked. No measurements were taken.
 
 ## Tested save transfers
 
