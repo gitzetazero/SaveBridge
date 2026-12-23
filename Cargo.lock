@@ -326,6 +326,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "savebridge-sync"
+version = "0.1.0"
+dependencies = [
+ "savebridge-core",
+ "savebridge-link",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

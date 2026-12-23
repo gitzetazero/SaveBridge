@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::manifest::Limits;
+use crate::{Error, Result, manifest::Limits};
 
 fn is_reserved(component: &str) -> bool {
     let base = component
@@ -75,6 +75,33 @@ pub fn find_collision<'a>(files: impl IntoIterator<Item = &'a str>) -> Option<St
     keys.iter()
         .find(|k| k.match_indices('/').any(|(i, _)| keys.contains(&k[..i])))
         .map(|k| format!("a parent of {k:?} is also a file"))
+}
+
+/// Checks the files and folders of a save before anything is created. Paths are
+/// relative to the save folder.
+pub fn check_paths<'a>(
+    files: impl IntoIterator<Item = &'a str>,
+    dirs: impl IntoIterator<Item = &'a str>,
+    limits: &Limits,
+) -> Result<()> {
+    let files: Vec<&str> = files.into_iter().collect();
+    let dirs: Vec<&str> = dirs.into_iter().collect();
+    for p in files.iter().chain(&dirs) {
+        // SaveBridge keeps its own data beside saves under this name.
+        let own = p.split('/').next().is_some_and(|c| key(c) == ".savebridge");
+        if own || !is_safe(p, limits) {
+            return Err(Error::Archive(format!("unsafe path {p:?}")));
+        }
+    }
+    let keys: HashSet<String> = files.iter().map(|f| key(f)).collect();
+    let file_as_folder = dirs.iter().find(|d| {
+        let d = format!("{}/", key(d));
+        d.match_indices('/').any(|(i, _)| keys.contains(&d[..i]))
+    });
+    if let Some(d) = file_as_folder {
+        return Err(Error::Archive(format!("{d:?} is both a file and a folder")));
+    }
+    find_collision(files).map_or(Ok(()), |problem| Err(Error::Archive(problem)))
 }
 
 /// The part of `path` below `root`, compared by collision key.

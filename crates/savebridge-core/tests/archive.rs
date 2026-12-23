@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 
 use common::*;
-use savebridge_core::{Archive, Error, Limits, SourceTitle, build_archive};
+use savebridge_core::{Archive, Error, Limits, SourceTitle, build_archive, inventory};
 use serde_json::{Value, json};
 
 fn assert_rejected(name: &str, bytes: &[u8]) {
@@ -212,4 +212,23 @@ fn refuses_to_send_an_empty_save() {
         1,
         "no partial archive may remain"
     );
+}
+
+#[test]
+fn inventory_lists_what_would_be_sent() {
+    let t = Temp::new();
+    let limits = Limits::default();
+    let dir = t.0.join("save");
+    assert!(inventory(&dir, &limits).unwrap().is_none());
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(dir.join(".yuzu_save_size"), b"x").unwrap();
+    assert!(inventory(&dir, &limits).unwrap().is_none());
+    write_tree(&dir, &tree(&[("sub/a", b"abc"), (".savebridge/h", b"no")]));
+    let i = inventory(&dir, &limits).unwrap().unwrap();
+    assert_eq!(i.dirs, ["empty", "sub"]);
+    assert_eq!(i.files.len(), 1);
+    assert_eq!((i.files[0].path.as_str(), i.files[0].size), ("sub/a", 3));
+    assert_eq!(i.files[0].sha256, sha(b"abc"));
+    std::fs::write(t.0.join("file"), b"x").unwrap();
+    assert!(inventory(&t.0.join("file"), &limits).is_err());
 }

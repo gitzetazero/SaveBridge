@@ -120,6 +120,62 @@ fn scan(folder: &Path) -> Result<Vec<fsutil::Walked>> {
     Ok(found)
 }
 
+/// Fails if `folder` is no longer as `before` found it.
+fn check_unchanged(before: &[fsutil::Walked], folder: &Path) -> Result<()> {
+    let stamp = |v: &[fsutil::Walked]| -> Vec<_> {
+        v.iter()
+            .map(|w| {
+                let file = w
+                    .meta
+                    .is_file()
+                    .then(|| (w.meta.len(), w.meta.modified().ok()));
+                (w.relative.clone(), file)
+            })
+            .collect()
+    };
+    if stamp(before) != stamp(&scan(folder)?) {
+        return Err(Error::Archive(
+            "the save changed while it was being read; close the game and retry".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The content of a save folder, without files that belong to one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    pub dirs: Vec<String>,
+    pub files: Vec<FileEntry>,
+}
+
+/// Lists and hashes a save folder. `None` if it does not exist or has no files.
+pub fn inventory(folder: &Path, limits: &Limits) -> Result<Option<Inventory>> {
+    if !fsutil::exists(folder).archive("read save folder")? {
+        return Ok(None);
+    }
+    let before = scan(folder)?;
+    let mut out = Inventory {
+        dirs: Vec::new(),
+        files: Vec::new(),
+    };
+    for w in &before {
+        if w.meta.is_dir() {
+            out.dirs.push(w.relative.clone());
+            continue;
+        }
+        let mut src = File::open(&w.path).archive(&format!("open {:?}", w.relative))?;
+        let (size, sha256) = fsutil::copy_hashed(&mut src, &mut std::io::sink(), limits.per_file)
+            .archive(&format!("read {:?}", w.relative))?;
+        out.files.push(FileEntry {
+            path: w.relative.clone(),
+            size,
+            sha256,
+        });
+    }
+    check_unchanged(&before, folder)?;
+    Ok((!out.files.is_empty()).then_some(out))
+}
+
 fn write_archive(path: &Path, sources: &[SourceTitle], limits: &Limits) -> Result<()> {
     let mut zip = zipfile::Writer::create(path).archive("create archive")?;
     let mut files = Vec::new();
@@ -143,22 +199,7 @@ fn write_archive(path: &Path, sources: &[SourceTitle], limits: &Limits) -> Resul
                 sha256,
             });
         }
-        let stamp = |v: &[fsutil::Walked]| -> Vec<_> {
-            v.iter()
-                .map(|w| {
-                    let file = w
-                        .meta
-                        .is_file()
-                        .then(|| (w.meta.len(), w.meta.modified().ok()));
-                    (w.relative.clone(), file)
-                })
-                .collect()
-        };
-        if stamp(&before) != stamp(&scan(&s.folder)?) {
-            return Err(Error::Archive(
-                "the save changed while it was being read; close the game and retry".into(),
-            ));
-        }
+        check_unchanged(&before, &s.folder)?;
         titles.push(Title {
             title_id: s.title_id.clone(),
             root,

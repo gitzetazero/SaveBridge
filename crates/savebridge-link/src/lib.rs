@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod agent;
 mod channel;
+pub mod discovery;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
