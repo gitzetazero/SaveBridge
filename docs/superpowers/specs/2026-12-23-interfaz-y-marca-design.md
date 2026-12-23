@@ -1,6 +1,6 @@
 # Interfaz y marca
 
-Fecha: 2026-12-23. Estado: **pendiente de aprobación**. Nada de esto está programado.
+Fecha: 2026-12-23. Estado: **aprobado el 2026-12-23**. Nada de esto está programado.
 
 Completa el [diseño de la sincronización](2026-12-23-sincronizacion-automatica-design.md), que sigue
 mandando en qué se sincroniza y cuándo. Los [bocetos](2026-12-23-interfaz-y-marca-bocetos.html) se
