@@ -15,7 +15,9 @@ use savebridge_core::{
     receive_titles_checked, recover_if,
     transaction::Check,
 };
-use savebridge_link::{Fingerprint, Key, LinkError, Listing, Refusal, SaveId, SaveInfo, fits};
+use savebridge_link::{
+    Fingerprint, Key, LinkError, Listing, Refusal, SaveId, SaveInfo, Told, fits,
+};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -237,6 +239,17 @@ impl Engine {
         let mut report = Report::default();
         if let Err(e) = self.sync_all(client, &mut report.outcomes) {
             report.error = Some(e);
+        } else {
+            for (id, outcome) in &report.outcomes {
+                // The saves are already right: this is only for its screen.
+                match client.tell(id, told(outcome)) {
+                    Ok(()) | Err(SyncError::Link(LinkError::Refused(_))) => {}
+                    Err(e) => {
+                        report.error = Some(e);
+                        break;
+                    }
+                }
+            }
         }
         report.set_aside = std::mem::take(&mut self.set_aside);
         report
@@ -489,6 +502,21 @@ impl Engine {
         }
         fs::create_dir_all(&path)?;
         Ok(path)
+    }
+}
+
+fn told(outcome: &Outcome) -> Told {
+    match outcome {
+        Outcome::Nothing | Outcome::OtherUser | Outcome::Waiting(Wait::Changed) => Told::Unknown,
+        Outcome::InSync => Told::InSync,
+        Outcome::Moved { to: Side::Switch } => Told::Received,
+        Outcome::Moved { to: Side::Pc } => Told::Sent,
+        Outcome::Ask { .. } => Told::Ask,
+        Outcome::Waiting(Wait::EmulatorOpen) => Told::EmulatorOpen,
+        Outcome::Waiting(Wait::GameOpen) => Told::GameOpen,
+        Outcome::CreateOnConsole => Told::CreateSave,
+        Outcome::TooBig => Told::TooBig,
+        Outcome::Failed(_) => Told::Failed,
     }
 }
 

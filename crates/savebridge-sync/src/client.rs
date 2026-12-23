@@ -11,7 +11,7 @@ use std::{
 use savebridge_core::{Limits, check_paths, inventory};
 use savebridge_link::{
     Channel, FileMeta, Fingerprint, Identity, Key, LinkError, Listing, MAX_FILES, Mode, Refusal,
-    Request, Response, SaveId, SaveInfo, Session, VERSION,
+    Request, Response, SaveId, SaveInfo, Session, Told, VERSION,
 };
 
 use crate::{SyncError, random};
@@ -97,6 +97,11 @@ impl Client {
             Response::Saves(saves) => Ok(saves),
             _ => Err(LinkError::Protocol.into()),
         }
+    }
+
+    /// Tells the console how the game ended, for its screen.
+    pub fn tell(&mut self, id: &SaveId, told: Told) -> Result<(), SyncError> {
+        self.ask(&Request::Tell { id: *id, told }).map(|_| ())
     }
 
     /// Copies a save into the empty folder `into`, creating it if needed.

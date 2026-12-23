@@ -11,7 +11,7 @@ use std::{
 
 use common::*;
 use savebridge_core::history::{Version, VersionKind};
-use savebridge_link::{Refusal, SaveId, fake::ReplaceFault};
+use savebridge_link::{Refusal, SaveId, Told, fake::ReplaceFault};
 use savebridge_sync::{
     Choice, Engine, GAMES, Game, Link, Outcome, Restored, Side, SyncError, Wait,
 };
@@ -715,4 +715,36 @@ fn a_save_of_another_user_is_told_apart() {
     let mut engine = s.engine_with("emulator/pc", [9; 16]);
     let report = engine.sync(&mut s.console.connect());
     assert_eq!(format!("{:?}", report.outcomes[0].1), "OtherUser");
+}
+
+#[test]
+fn the_console_learns_how_it_ended() {
+    let s = setup().shared();
+    let told = || s.console.switch.told(&GAME);
+    assert_eq!(told(), Some(Told::InSync));
+    s.play_pc(b"1");
+    s.sync();
+    assert_eq!(told(), Some(Told::Received));
+    s.play_switch(b"2");
+    s.sync();
+    assert_eq!(told(), Some(Told::Sent));
+    s.closed_for.store(0, Ordering::Relaxed);
+    s.sync();
+    assert_eq!(told(), Some(Told::EmulatorOpen));
+    s.closed_for.store(usize::MAX, Ordering::Relaxed);
+    s.play_pc(b"3");
+    s.play_switch(b"4");
+    s.sync();
+    assert_eq!(told(), Some(Told::Ask));
+}
+
+#[test]
+fn the_console_follows_a_copy() {
+    let s = setup().shared();
+    let whole = vec![7; 200_000];
+    s.play_pc(&whole);
+    s.sync();
+    let seen = s.console.switch.progress();
+    assert_eq!(seen.last(), Some(&(200_000, 200_000)));
+    assert!(seen.len() > 2 && seen.is_sorted(), "{seen:?}");
 }

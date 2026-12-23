@@ -4,7 +4,7 @@ use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec, vec::Ve
 
 use crate::{
     Channel, Fingerprint, Identity, Io, Key, LinkError, Listing, MAX_FILES, Mode, Refusal, Request,
-    Response, Rng, SaveId, SaveInfo, Session, VERSION, new_code,
+    Response, Rng, SaveId, SaveInfo, Session, Told, VERSION, new_code,
 };
 
 const PAIRING_MS: u64 = 120_000;
@@ -38,6 +38,10 @@ pub trait Console {
     /// Replaces the whole save with the staged files in ONE commit. Keeps
     /// `.nx_save_meta.bin` and `.yuzu_save_size`. Must fail if the game is open.
     fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal>;
+    /// What the PC says about the last synchronization.
+    fn told(&mut self, _id: &SaveId, _told: Told) {}
+    /// Bytes of a save received so far.
+    fn progress(&mut self, _id: &SaveId, _done: u64, _total: u64) {}
 }
 
 struct Pairing {
@@ -180,6 +184,13 @@ impl<C: Console> Agent<C> {
                 c.send(&Response::Saves(saves))
             }
             Request::Read(id) => self.read(c, id),
+            Request::Tell { id, told } => {
+                if !self.enabled.contains(&id.title) {
+                    return Err(Refusal::NotEnabled.into());
+                }
+                self.console.told(&id, told);
+                c.send(&Response::Ready)
+            }
             Request::Replace { id, expected, new } => {
                 let result = self.replace(c, id, expected, new);
                 let _ = self.console.stage_clear();
@@ -267,10 +278,18 @@ impl<C: Console> Agent<C> {
         // The PC sends everything before it listens, so a full card is
         // reported at the end.
         let mut staged = Ok(());
+        let total = new
+            .files
+            .iter()
+            .fold(0, |n: u64, f| n.saturating_add(f.size));
+        let mut done = 0;
+        self.console.progress(&id, done, total);
         for f in &new.files {
             staged = staged.and_then(|()| self.console.stage_append(&f.path, &[]));
             c.recv_data(f.size, &mut |data| {
                 staged = staged.and_then(|()| self.console.stage_append(&f.path, data));
+                done += data.len() as u64;
+                self.console.progress(&id, done, total);
                 Ok(())
             })?;
         }
