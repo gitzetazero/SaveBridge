@@ -12,7 +12,9 @@ use std::{
 use common::*;
 use savebridge_core::history::{Version, VersionKind};
 use savebridge_link::{Refusal, SaveId, fake::ReplaceFault};
-use savebridge_sync::{Choice, Engine, GAMES, Game, Link, Outcome, Side, SyncError, Wait};
+use savebridge_sync::{
+    Choice, Engine, GAMES, Game, Link, Outcome, Restored, Side, SyncError, Wait,
+};
 
 static SECOND: Game = Game {
     name: "Second",
@@ -550,4 +552,82 @@ fn only_one_engine_at_a_time() {
     assert!(matches!(second, Err(SyncError::State(_))));
     drop(first);
     s.engine();
+}
+
+impl Setup {
+    /// Path of the only version of `side`.
+    fn version(&self, side: Side) -> PathBuf {
+        let all = self.engine().versions(&GAME, side).unwrap();
+        assert_eq!(all.len(), 1);
+        all[0].path.clone()
+    }
+}
+
+#[test]
+fn a_restored_version_reaches_both_sides() {
+    for side in [Side::Pc, Side::Switch] {
+        let s = setup().shared();
+        match side {
+            Side::Pc => s.play_switch(b"1"),
+            Side::Switch => s.play_pc(b"1"),
+        }
+        s.sync();
+        fs::write(s.pc().join(".yuzu_save_size"), b"mine").unwrap();
+        let version = s.version(side);
+        let done = s.engine().restore(&GAME, &version).unwrap();
+        assert_eq!(done, Restored::Done);
+        assert_eq!(fs::read(s.pc().join("save")).unwrap(), b"0");
+        assert_eq!(fs::read(s.pc().join(".yuzu_save_size")).unwrap(), b"mine");
+        // The save it replaced is kept, and so is the version.
+        let kept = s.versions(Side::Pc, VersionKind::Previous);
+        assert_eq!(kept.last().unwrap(), b"1");
+        assert!(version.exists());
+
+        assert_eq!(s.sync(), MOVED_TO_SWITCH);
+        assert_eq!(s.console.switch.files(&GAME), tree(&[("save", b"0")]));
+    }
+}
+
+#[test]
+fn restoring_waits_for_the_emulator() {
+    let s = setup().shared();
+    s.play_switch(b"1");
+    s.sync();
+    let version = s.version(Side::Pc);
+    // Open from the start, or opened while the version is being prepared.
+    for checks in [0, 1] {
+        let mut engine = s.engine();
+        s.closed_for.store(checks, Ordering::Relaxed);
+        let done = engine.restore(&GAME, &version).unwrap();
+        assert_eq!(done, Restored::EmulatorOpen);
+        s.closed_for.store(usize::MAX, Ordering::Relaxed);
+        s.assert_saves(b"1", b"1");
+    }
+}
+
+#[test]
+fn restores_only_versions_of_that_game() {
+    let s = setup().shared();
+    let stranger = s.t.0.join("stranger");
+    write_tree(&stranger, &[("save", b"x")]);
+    assert!(s.engine().restore(&GAME, &stranger).is_err());
+    s.assert_saves(b"0", b"0");
+}
+
+/// Taking the console's newer save here would undo what the user just did.
+#[test]
+fn restoring_the_shared_save_asks_if_the_console_went_on() {
+    let s = setup().shared();
+    s.play_pc(b"1");
+    s.sync();
+    s.play_pc(b"0");
+    s.sync();
+    s.play_pc(b"2");
+    let version = s.engine().versions(&GAME, Side::Switch).unwrap()[0]
+        .path
+        .clone();
+    s.play_switch(b"3");
+    assert_eq!(s.engine().restore(&GAME, &version).unwrap(), Restored::Done);
+    assert!(matches!(s.sync(), Outcome::Ask { .. }));
+    s.assert_saves(b"0", b"3");
 }
