@@ -169,3 +169,29 @@ fn peer_reports_a_wrong_code_and_a_cut_connection() {
     assert!(run_peer("0000000000000000", false).is_err());
     assert!(run_peer(CODE, true).is_err());
 }
+
+/// A PC with virtual adapters has several addresses, and only one reaches the
+/// console. One that cannot be used must not end the search.
+#[test]
+fn search_uses_every_address() {
+    let console = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = console.local_addr().unwrap().port();
+    let answer = thread::spawn(move || {
+        let mut buf = [0; 16];
+        let (n, from) = console.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"SBP?");
+        console.send_to(b"SBP!", from).unwrap();
+    });
+    let local = ["192.0.2.1", "127.0.0.1"].map(|a| a.parse().unwrap());
+    let found = peer::search(&local, ("127.0.0.1", port), 3);
+    assert_eq!(found, Some("127.0.0.1".parse().unwrap()));
+    answer.join().unwrap();
+}
+
+#[test]
+fn search_ends_without_an_answer() {
+    let local = ["127.0.0.1".parse().unwrap()];
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    assert_eq!(peer::search(&local, ("127.0.0.1", port), 1), None);
+}
