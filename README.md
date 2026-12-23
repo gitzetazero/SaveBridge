@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/icon.svg" width="128" height="128" alt="SaveBridge icon"></p>
+
 # SaveBridge
 
 Keeps the latest save on both your Nintendo Switch and your PC emulator, over the local network and
