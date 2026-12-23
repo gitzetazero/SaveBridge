@@ -17,8 +17,10 @@
 #define QUIET_MS 45000
 // After this many failures in a row, the service is opened again too.
 #define MAX_FAILURES 20
-// For each piece of a message.
-#define PIECE_MS 10000
+// For each piece of a message. The PC reads and writes its own saves between
+// two messages, so waiting for it takes longer.
+#define SEND_MS 10000
+#define RECV_MS 30000
 
 static atomic_int g_active = -1;
 
@@ -117,10 +119,10 @@ static void serve(Net *net, SbAgent *agent) {
     int s = accept(net->tcp, NULL, NULL);
     if (s < 0) return;
     set_blocking(s, true);
-    struct timeval timeout = {.tv_sec = PIECE_MS / 1000};
+    struct timeval send_time = {.tv_sec = SEND_MS / 1000}, recv_time = {.tv_sec = RECV_MS / 1000};
     int on = 1;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &recv_time, sizeof(recv_time));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &send_time, sizeof(send_time));
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
     g_active = s;
     sb_agent_serve(agent, s);
@@ -156,7 +158,7 @@ bool sbc_recv(int s, void *out, size_t len) {
     u8 *to = out;
     u64 start = sbc_now_ms();
     while (len) {
-        if (sbc_now_ms() - start > PIECE_MS) return false;
+        if (sbc_now_ms() - start > RECV_MS) return false;
         ssize_t n = recv(s, to, len, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
@@ -170,7 +172,7 @@ bool sbc_send(int s, const void *data, size_t len) {
     const u8 *from = data;
     u64 start = sbc_now_ms();
     while (len) {
-        if (sbc_now_ms() - start > PIECE_MS) return false;
+        if (sbc_now_ms() - start > SEND_MS) return false;
         ssize_t n = send(s, from, len, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;

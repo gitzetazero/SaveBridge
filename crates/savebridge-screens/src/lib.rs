@@ -100,7 +100,7 @@ pub struct Game {
 pub struct Model {
     pub pc: Pc,
     pub pc_name: Option<String>,
-    /// Every supported game that has a save on this console.
+    /// The games that the PC keeps in sync.
     pub games: Vec<Game>,
     /// Pairing code (16 characters) and milliseconds left.
     pub code: Option<(String, u64)>,

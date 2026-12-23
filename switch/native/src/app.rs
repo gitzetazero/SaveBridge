@@ -11,7 +11,6 @@ use core::{
     slice,
 };
 
-use savebridge_console::GAMES;
 use savebridge_link::Told;
 use savebridge_screens::{
     Action, Direction, Game, HEIGHT, Icon, Input, Lang, Model, Moment, Pc, Screens, State, WIDTH,
@@ -23,7 +22,7 @@ use zune_jpeg::{
 
 use crate::{
     agent::{BOARD, DESK, Order},
-    sys::{moment, now_ms, text, time},
+    sys::{self, moment, now_ms, text, time},
 };
 
 /// The PC comes back every 15 seconds.
@@ -41,6 +40,8 @@ pub struct SbApp {
     screens: Screens,
     spanish: bool,
     model: Model,
+    /// Games whose name and picture were already asked for.
+    looked: Vec<u64>,
     /// When it started to look for the PC.
     since_ms: u64,
 }
@@ -82,7 +83,41 @@ fn decode(jpeg: &[u8]) -> Option<Icon> {
 }
 
 impl SbApp {
-    fn problem(&self, trouble: Option<u32>, damaged: bool) -> Option<String> {
+    /// Leaves one tile for each game, even if several users have a save.
+    fn set_games(&mut self, titles: impl Iterator<Item = u64> + Clone) {
+        let games = &mut self.model.games;
+        games.retain(|g| titles.clone().any(|t| t == g.title));
+        self.looked.retain(|l| titles.clone().any(|t| t == *l));
+        for title in titles {
+            if !games.iter().any(|g| g.title == title) {
+                games.push(Game {
+                    title,
+                    name: "…".into(),
+                    icon: None,
+                    on: true,
+                    state: State::Unknown,
+                    checked: None,
+                    moved: None,
+                    size: 0,
+                });
+            }
+        }
+        // One at a time, because each one takes a moment.
+        let next = games.iter_mut().find(|g| !self.looked.contains(&g.title));
+        if let Some(game) = next {
+            self.looked.push(game.title);
+            let (name, jpeg) = sys::game(game.title).unwrap_or_default();
+            game.name = match name.trim() {
+                "" => alloc::format!("{:016X}", game.title),
+                name => name.into(),
+            };
+            game.icon = decode(&jpeg);
+            let saves = sys::saves(Some(&[game.title])).unwrap_or_default();
+            game.size = saves.iter().map(|s| s.capacity).max().unwrap_or(0);
+        }
+    }
+
+    fn problem(&self, trouble: Option<u32>, damaged: bool, outdated: bool) -> Option<String> {
         if let Some(code) = trouble {
             let (es, en) = (
                 "No se ha podido guardar en la tarjeta SD. Error",
@@ -91,12 +126,18 @@ impl SbApp {
             let words = if self.spanish { es } else { en };
             return Some(alloc::format!("{words} 0x{code:x}."));
         }
-        let words = if self.spanish {
-            "Los ajustes estaban dañados. Vuelve a vincular el PC."
-        } else {
-            "The settings were damaged. Link the PC again."
+        let (es, en) = match (damaged, outdated) {
+            (true, _) => (
+                "Los ajustes estaban dañados. Vuelve a vincular el PC.",
+                "The settings were damaged. Link the PC again.",
+            ),
+            (_, true) => (
+                "Actualiza SaveBridge en los dos aparatos. El PC tiene otra versión.",
+                "Update SaveBridge on both devices. The PC has another version.",
+            ),
+            _ => return None,
         };
-        damaged.then(|| words.to_string())
+        Some(if self.spanish { es } else { en }.to_string())
     }
 
     fn refresh(&mut self, address: Option<String>, problem: Option<String>) {
@@ -128,7 +169,8 @@ impl SbApp {
         self.model.notices = notices;
         self.model.now = date(time());
         self.model.address = address;
-        self.model.problem = problem.or_else(|| self.problem(trouble, damaged));
+        self.model.problem = problem.or_else(|| self.problem(trouble, damaged, board.outdated));
+        self.set_games(board.games.iter().map(|k| k.id.title));
 
         for game in &mut self.model.games {
             // Several users can have a save. The most urgent state is shown.
@@ -218,6 +260,7 @@ pub unsafe extern "C" fn sb_app_new(
             version: version.unwrap_or_default(),
             ..Model::default()
         },
+        looked: Vec::new(),
         since_ms: now_ms(),
     }))
 }
@@ -230,40 +273,6 @@ pub unsafe extern "C" fn sb_app_free(a: *mut SbApp) {
         // SAFETY: promised by the caller.
         drop(unsafe { Box::from_raw(a) });
     }
-}
-
-/// # Safety
-/// `a` comes from `sb_app_new`, `name` is null or ends in zero, and `jpeg` is
-/// null or has `len` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sb_app_add_game(
-    a: *mut SbApp,
-    title: u64,
-    name: *const c_char,
-    size: u64,
-    jpeg: *const u8,
-    len: usize,
-) {
-    // SAFETY: promised by the caller.
-    let (a, name) = unsafe { (&mut *a, text(name)) };
-    let icon = if jpeg.is_null() {
-        None
-    } else {
-        // SAFETY: promised by the caller.
-        decode(unsafe { slice::from_raw_parts(jpeg, len) })
-    };
-    let ours = GAMES.iter().find(|g| g.0 == title).map(|g| g.1);
-    let name = name.filter(|n| !n.is_empty());
-    a.model.games.push(Game {
-        title,
-        name: name.unwrap_or_else(|| ours.unwrap_or("?").to_string()),
-        icon,
-        on: true,
-        state: State::Unknown,
-        checked: None,
-        moved: None,
-        size,
-    });
 }
 
 /// # Safety

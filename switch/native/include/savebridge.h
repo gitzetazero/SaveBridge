@@ -7,9 +7,6 @@
 typedef struct SbAgent SbAgent;
 typedef struct SbApp SbApp;
 
-// The supported games, or 0 after the last one.
-uint64_t sb_title(uint32_t n);
-
 // ---- Offered: the agent. All its functions are for ONE thread.
 
 // `name` is how the PC will call this console. NULL if the SD card cannot be
@@ -50,10 +47,6 @@ enum { SB_LEFT, SB_RIGHT, SB_UP, SB_DOWN, SB_A, SB_B, SB_X, SB_PLUS, SB_TAP };
 // NULL if no font can be used. The fonts are copied.
 SbApp *sb_app_new(bool spanish, bool dark, const SbFont *fonts, uint32_t count, const char *version);
 void sb_app_free(SbApp *a);
-// A supported game with a save here, of up to `size` bytes. `name` and `jpeg`
-// can be NULL.
-void sb_app_add_game(SbApp *a, uint64_t title, const char *name, uint64_t size, const uint8_t *jpeg,
-                     size_t len);
 // Returns true if the user wants to leave.
 bool sb_app_input(SbApp *a, int input, int x, int y);
 // Draws 1280x720 RGBA. Returns false, and leaves `rgba` alone, if nothing is
@@ -93,8 +86,15 @@ void sbc_free(void *p);
 void sbc_lock(void);
 void sbc_unlock(void);
 
-// Account saves of these titles, at most `max`.
-uint32_t sbc_saves(const uint64_t *titles, uint32_t count, SbcSave *out, uint32_t max, uint32_t *found);
+// Saves of the console's users. Of these titles, or all if `titles` is NULL.
+typedef void (*SbcEachSave)(void *context, const SbcSave *save);
+uint32_t sbc_saves(const uint64_t *titles, uint32_t count, SbcEachSave each, void *context);
+typedef void (*SbcEachUser)(void *context, const uint8_t *user, const char *name);
+uint32_t sbc_users(SbcEachUser each, void *context);
+// Calls `got` with the name and the picture (JPEG), or not at all if the
+// console does not have the game. Both can be NULL.
+typedef void (*SbcGotGame)(void *context, const char *name, const uint8_t *jpeg, size_t len);
+uint32_t sbc_game(uint64_t title, SbcGotGame got, void *context);
 // The open or suspended game, or 0.
 uint32_t sbc_open_title(uint64_t *out);
 uint32_t sbc_mount(uint64_t title, const uint8_t *user, bool write);

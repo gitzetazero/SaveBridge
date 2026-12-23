@@ -352,6 +352,24 @@ fn everything_can_be_reached_by_touch_with_many_games() {
 }
 
 #[test]
+fn games_are_turned_on_from_the_pc() {
+    for games in [0, 40] {
+        let mut app = App::new(model(games, 0));
+        app.go(&[Down, Up]);
+        app.go(&vec![Right; games as usize]);
+        assert!(app.says("Se eligen en SaveBridge, en el PC"));
+        app.press(A);
+        assert!(app.says("Los juegos se activan en el PC"));
+        assert_eq!(app.press(A), None);
+    }
+    // One that was turned off here can come back from here.
+    let mut app = App::new(model(1, 1));
+    app.go(&[Down, Up, Right, A]);
+    assert!(app.says("Desactivados en esta consola"));
+    assert_eq!(app.press(A), set(2, true));
+}
+
+#[test]
 fn long_names_end_with_an_ellipsis() {
     let long = "Pequeñas aventuras de un nombre larguísimo ".repeat(9);
     let mut new = model(1, 1);
