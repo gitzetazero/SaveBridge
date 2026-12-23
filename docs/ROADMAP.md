@@ -3,7 +3,7 @@
 This roadmap starts from the audited `hobby-lc/NX-Save-Sync` baseline, commit
 `4d08a499ae64f6d9aa4b1c3d3e34d80cdc09a292` (2025-11-29). It deliberately gates automation on
 data safety. Status updated 2026-12-20 after the Phase 1 safe-transfer work; checkboxes record
-what is actually implemented/tested, not aspirations. Phase 2 has **not** started.
+what is actually implemented/tested, not aspirations. Phase 2 has started with the Rust core.
 
 ## Phase 0 — Audit and research
 
@@ -55,10 +55,10 @@ manifest and safe restore transaction (or equivalent proven C implementation), r
 PC↔Switch and Switch↔Switch tests pass on hardware with interruption/recovery cases, and
 remaining research/notice items are closed or explicitly accepted as limitations.
 
-## Phase 2 — Windows core and first adapter (not started)
+## Phase 2 — Windows core and first adapter (in progress)
 
 - Create Rust domain/core, SQLite migrations and revision journal, using the Phase 1 engine
-  and tests as reference (`docs/RUST-MIGRATION.md` evaluation only; no Rust code exists).
+  and tests as reference (transfer core done, see `docs/RUST-CORE.md`; SQLite not started).
 - Implement local authenticated service, discovery and pairing; add TLS/authentication and
   structured versioned protocol messages.
 - Implement adapter interface and one emulator selected after current maintenance/layout
