@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SaveBridge: bocetos</title>
+<style>
+:root{--b:#0b6e69;--b2:#8fd6cd;--ink:#1d2426;--mut:#5a6568;--line:#d5dbdc}
+*{box-sizing:border-box}body{margin:0;background:#f4f6f6;color:var(--ink);font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:40px 24px 80px}h1{font-size:34px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}h2{font-size:26px;margin:72px 0 6px;line-height:1.2}
+p{margin:0 0 16px;max-width:68ch}.mut{color:var(--mut)}button{font:inherit;color:inherit;cursor:pointer}:focus-visible{outline:3px solid var(--b);outline-offset:3px}
+svg{display:block}.mark{fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
+.brands{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:24px}
+.brand{background:#fff;border:2px solid var(--line);border-radius:14px;padding:22px;text-align:left;display:flex;flex-direction:column;gap:14px}
+.brand[aria-pressed=true]{border-color:var(--c)}.lock{display:flex;align-items:center;gap:14px;font-size:27px;font-weight:650;letter-spacing:-.02em}
+.ico{width:64px;height:64px;border-radius:15px;background:var(--c);color:#fff;display:grid;place-items:center;flex:none}.ico svg{width:46px}
+.brand strong{font-size:18px}.brand span.d{color:var(--mut)}.sizes{display:flex;align-items:center;gap:18px;color:var(--c)}.sizes svg:nth-child(1){width:40px}.sizes svg:nth-child(2){width:24px}.sizes svg:nth-child(3){width:16px}.sizes .dk{background:#202426;color:#fff;padding:7px;border-radius:6px}.sizes .dk svg{width:16px}
+.pick{margin-top:auto;font-weight:600;color:var(--c)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 28px;margin:18px 0}.seg{display:flex;align-items:center;gap:6px}.seg>span{color:var(--mut);margin-right:4px}
+.seg button{border:1px solid #b9c2c4;background:#fff;border-radius:8px;padding:7px 14px}.seg button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+/* Switch */
+.fr{container-type:inline-size;background:#17191a;border-radius:18px;padding:0;overflow:hidden;border:10px solid #17191a}
+.sw{--bg:#ebebeb;--fg:#2d2d2d;--sub:#6a6a6a;--pn:#fff;--ln:#cdcdcd;font-size:1.25cqw;aspect-ratio:16/9;background:var(--bg);color:var(--fg);position:relative;overflow:hidden;line-height:1.3}
+.sw.dark{--bg:#2d2d2d;--fg:#fff;--sub:#b4b4b4;--pn:#3a3a3a;--ln:#555}.sw.dark{--ac:var(--b2)}.sw{--ac:var(--b)}
+.sw button{background:none;border:0;padding:0;color:inherit;text-align:left}
+.top{position:absolute;left:4em;right:4em;top:2.2em;display:flex;align-items:center;justify-content:space-between;font-size:1.25em}.top .l{display:flex;align-items:center;gap:.7em;font-weight:600;font-size:1.15em}.top .ico{width:2.3em;height:2.3em;border-radius:.55em}.top .ico svg{width:1.7em}.top .r{display:flex;gap:1.2em;align-items:center}
+.dot{display:inline-block;width:.62em;height:.62em;border-radius:50%;background:var(--ac);margin-right:.5em}.dot.w{background:#d47a00}
+.home .tt{position:absolute;left:6.3em;top:9em;color:var(--ac);font-size:1.45em;left:4.4em;top:6.4em}
+.tiles{position:absolute;left:6.4em;top:13.2em;display:flex;gap:1em}.tile{width:15.6em;height:15.6em;position:relative;flex:none;border-radius:.15em}.tile[aria-pressed=true]{outline:.32em solid var(--ac);outline-offset:.28em}
+.art{position:absolute;inset:0;display:flex;align-items:flex-end;padding:1em;color:#fff;font-weight:650;overflow:hidden}.art b{font-size:1.5em;line-height:1.1}
+.a1{background:radial-gradient(circle at 74% 26%,#fff0a8 0 11%,transparent 11.5%),radial-gradient(ellipse at 25% 105%,#2f7d3b 0 55%,transparent 55.5%),radial-gradient(ellipse at 90% 105%,#3f984b 0 48%,transparent 48.5%),#63b5d8}.a2{background:linear-gradient(145deg,#a8442f 50%,#8c3323 50%)}.a3{background:repeating-linear-gradient(60deg,#52606d 0 2.2em,#465460 2.2em 4.4em)}.a4{background:var(--pn);border:.12em dashed var(--sub);color:var(--sub)!important}
+.st{position:absolute;left:6.4em;top:30.6em;font-size:1em}.st div:first-child{font-size:1.35em}.st div+div{color:var(--sub);font-size:1.1em;margin-top:.25em}
+.rnd{position:absolute;left:0;right:0;top:34.6em;display:flex;justify-content:center;gap:1.6em}.rnd span{width:4.3em;height:4.3em;border-radius:50%;background:var(--pn);display:grid;place-items:center;box-shadow:0 .1em .25em #0003;color:var(--ac)}.rnd svg{width:2em}
+.ft{position:absolute;left:1.9em;right:1.9em;bottom:0;height:4.4em;border-top:.08em solid var(--fg);display:flex;align-items:center;justify-content:flex-end;gap:2em;padding:0 2em}.ft>span{font-size:1.2em}.ft i{font-style:normal;display:inline-grid;place-items:center;width:1.35em;height:1.35em;border-radius:50%;background:var(--fg);color:var(--bg);font-size:.88em;font-weight:700;margin-right:.45em}
+.set .top{left:1.9em;right:1.9em;top:0;height:4.4em;padding:0 2em;border-bottom:.06em solid var(--fg)}
+.side{position:absolute;left:0;top:5.5em;bottom:4.4em;width:25em;background:#0000000d;padding:2em 1.5em}.side button{display:block;width:100%;font-size:1.3em;padding:.75em 1em;border-left:.22em solid transparent}.side button[aria-pressed=true]{color:var(--ac);border-color:var(--ac)}
+.pan{position:absolute;left:29em;right:6em;top:8em}.row{display:flex;justify-content:space-between;border-top:.06em solid var(--ln);padding:1.05em .8em;font-size:1.25em}.row:last-child{border-bottom:.06em solid var(--ln)}.row span:last-child{color:var(--ac)}.pan h4{font-size:1.7em;margin:0 0 .3em;font-weight:500}.pan p{font-size:1.15em;color:var(--sub);margin:0 0 1.5em}
+/* PC */
+.win{background:#fff;border:1px solid #aeb8ba;border-radius:10px;overflow:hidden;box-shadow:0 14px 34px #1d242624}.win.dark{background:#22272a;color:#f0f3f3;border-color:#3d4549;--line:#3d4549;--mut:#aab4b7;--ac:var(--b2);--on:#14201f}.win{--ac:var(--b);--on:#fff}
+.cap{height:40px;display:flex;align-items:center;gap:9px;padding-left:14px;font-size:14px}.cap .ico{width:20px;height:20px;border-radius:5px}.cap .ico svg{width:15px}.cap .x{margin-left:auto;padding-right:16px;letter-spacing:16px;margin-right:-16px;color:var(--mut)}
+.pc{display:grid;grid-template-columns:270px 1fr;min-height:470px}.gl{border-right:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:4px}.gl button{display:flex;gap:12px;align-items:center;background:none;border:0;border-radius:7px;padding:8px;text-align:left}.gl button[aria-pressed=true]{background:color-mix(in srgb,var(--ac) 14%,transparent)}.th{width:44px;height:44px;border-radius:6px;position:relative;overflow:hidden;flex:none;font-size:3px}.gl small,.hist small{display:block;color:var(--mut);font-size:14px}
+.con{margin-top:auto;border-top:1px solid var(--line);padding:14px 8px 8px;font-size:15px}.det{padding:18px 28px 26px}.det h3{font-size:24px;margin:0 0 4px}.det h4{margin:26px 0 4px;font-size:16px}
+.hist div{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:9px 0}.lnk{background:none;border:1px solid var(--line);border-radius:6px;padding:5px 12px}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}.sideb{border:1px solid var(--line);border-radius:9px;padding:16px}.sideb b{display:block;font-size:18px}.sideb button{margin-top:14px;background:var(--ac);color:var(--on);border:0;border-radius:6px;padding:8px 16px;font-weight:600}
+.toast{display:flex;gap:14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 18px;max-width:430px;margin:22px 0 0 auto;box-shadow:0 8px 22px #1d24261f}.toast .ico{width:42px;height:42px;border-radius:10px}.toast .ico svg{width:30px}.toast p{margin:0;font-size:15px}
+[hidden]{display:none!important}
+@media(max-width:800px){.brands,.pc,.sides{grid-template-columns:1fr}.gl{border-right:0;border-bottom:1px solid var(--line)}main{padding:24px 14px 60px}h2{margin-top:52px}.fr{border-width:5px;border-radius:12px}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="tarjeta" viewBox="0 0 64 64"><path fill="currentColor" stroke="none" d="M16 8h24l14 14v31a3 3 0 0 1-3 3h-5V46a14 14 0 0 0-28 0v10h-5a3 3 0 0 1-3-3V14a6 6 0 0 1 6-6Z"/></symbol>
+<symbol id="puente" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 46h52M20 14v40M44 14v40M6 34Q15 30 20 16Q32 50 44 16Q49 30 58 34"/></g></symbol>
+<symbol id="relevo" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"><path d="M43 14H27a9 9 0 0 0 0 18h10a9 9 0 0 1 0 18H21"/></g><circle cx="48" cy="14" r="7" fill="currentColor"/><circle cx="16" cy="50" r="7" fill="currentColor"/></symbol>
+</defs></svg>
+<main>
+<h1>Así podría ser SaveBridge</h1>
+<p>Elige una marca y se aplicará a los bocetos de abajo. Los juegos y las fechas son de ejemplo, y los botones de dentro de las pantallas no hacen nada real.</p>
+<h2 style="margin-top:40px">La marca</h2>
+<div class="brands" id="brands"></div>
+<h2>La app de Switch</h2>
+<p>Dos formas de imitar a la consola. «Inicio» se parece al menú principal, con los juegos en grande. «Ajustes» se parece a la configuración: cabe más información, pero luce menos.</p>
+<div class="bar"><div class="seg" data-set="lay"><span>Estilo</span><button data-v="home" data-choice="switch-inicio">Inicio</button><button data-v="set" data-choice="switch-ajustes">Ajustes</button></div>
+<div class="seg" data-set="dark"><span>Tema</span><button data-v="">Claro</button><button data-v="1">Oscuro</button></div>
+<div class="seg" data-set="st"><span>Situación</span><button data-v="ok">Al día</button><button data-v="two">Has avanzado en los dos</button></div></div>
+<div class="fr"><div class="sw" id="sw"></div></div>
+<h2>La app de PC</h2>
+<p>Se abre desde el icono junto al reloj. Usa el mismo tema y la misma situación que has elegido arriba.</p>
+<div class="win" id="win"></div>
+<div class="toast"><span class="ico" style="background:var(--b)"><svg viewBox="0 0 64 64"><use class="u"/></svg></span><p><b>Pokopia ya está en tu Switch</b><br>Puedes apagar el PC.</p></div>
+</main>
+<script>
+const B=[["tarjeta","Tarjeta","Una tarjeta de memoria cuyo hueco forma un puente. Es la más sencilla y se reconoce incluso en pequeño.","#0b6e69","#8fd6cd"],["puente","Puente","Un puente colgante. Cuenta el nombre de forma literal, pero en pequeño se pierden los cables.","#1f4e96","#a9c8f5"],["relevo","Relevo","Dos puntos unidos por una S: la partida va de un aparato al otro. Es la más abstracta.","#a63d1c","#f5b79f"]];
+const G=[["Pokémon Pokopia","a1","Hoy, 18:42"],["Juego de ejemplo","a2","Ayer, 22:10"],["Otro ejemplo","a3","12 de diciembre"]];
+const S={brand:"tarjeta",lay:"home",dark:"",st:"ok",g:0},$=s=>document.querySelector(s);
+const use=(n=S.brand)=>`<svg viewBox="0 0 64 64" aria-hidden="true"><use href="#${n}"/></svg>`,ico=()=>`<span class="ico" style="background:var(--b)">${use()}</span>`;
+$("#brands").innerHTML=B.map(b=>`<button class="brand" style="--c:${b[3]}" data-choice="marca-${b[0]}" data-b="${b[0]}"><span class="lock"><span class="ico">${use(b[0])}</span>SaveBridge</span><strong>${b[1]}</strong><span class="d">${b[2]}</span><span class="sizes">${use(b[0]).repeat(3)}<span class="dk">${use(b[0])}</span></span><span class="pick"></span></button>`).join("");
+const line=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+function draw(){
+ const b=B.find(x=>x[0]==S.brand),two=S.st=="two"&&S.g==0,g=G[S.g],R=document.documentElement.style;R.setProperty("--b",b[3]);R.setProperty("--b2",b[4]);
+ document.querySelectorAll("[data-b]").forEach(e=>{const on=e.dataset.b==S.brand;e.setAttribute("aria-pressed",on);e.querySelector(".pick").textContent=on?"Aplicada abajo":"Ver esta"});
+ document.querySelectorAll("[data-set] button").forEach(e=>e.setAttribute("aria-pressed",e.dataset.v==S[e.parentNode.dataset.set]));
+ document.querySelectorAll(".u").forEach(u=>u.setAttribute("href","#"+S.brand));
+ const msg=two?["Has avanzado en los dos aparatos","Elige en el PC qué partida quieres usar."]:["Al día",g[2]+", recibida del PC"],top=`<div class="top"><span class="l">${ico()}SaveBridge</span><span class="r"><span><span class="dot"></span>PC conectado</span><span>18:45</span></span></div>`;
+ const ft=`<div class="ft"><span><i>X</i>Comprobar ahora</span><span><i>+</i>Salir</span><span><i>A</i>Ver partida</span></div>`;
+ $("#sw").className="sw "+S.lay+(S.dark?" dark":"");
+ $("#sw").innerHTML=S.lay=="home"?top+`<div class="tt">${g[0]}</div><div class="tiles">${G.map((x,i)=>`<button class="tile" data-g="${i}" aria-pressed="${i==S.g}"><span class="art ${x[1]}"><b>${x[0]}</b></span></button>`).join("")}<span class="tile"><span class="art a4"><b>Añadir juego</b></span></span></div><div class="st"><div><span class="dot ${two?"w":""}"></span>${msg[0]}</div><div>${msg[1]}</div></div><div class="rnd"><span title="Vincular PC">${line('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>')}</span><span title="Ajustes">${line('<circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/>')}</span><span title="Ayuda">${line('<path d="M9 9a3 3 0 1 1 4.3 2.7c-.9.5-1.3 1-1.3 2.1"/><path d="M12 17.5v.1"/>')}</span></div>`+ft
+ :top+`<div class="side">${G.map((x,i)=>`<button data-g="${i}" aria-pressed="${i==S.g}">${x[0]}</button>`).join("")}<button>Añadir juego</button><button>Vincular PC</button><button>Ajustes</button></div><div class="pan"><h4><span class="dot ${two?"w":""}"></span>${msg[0]}</h4><p>${msg[1]}</p><div class="row"><span>Última partida</span><span>${g[2]}</span></div><div class="row"><span>Tamaño</span><span>8 MB</span></div><div class="row"><span>Sincronizar este juego</span><span>Sí</span></div></div>`+ft;
+ $("#win").className="win"+(S.dark?" dark":"");
+ $("#win").innerHTML=`<div class="cap">${ico()}SaveBridge<span class="x" aria-hidden="true">–□×</span></div><div class="pc"><div class="gl">${G.map((x,i)=>`<button data-g="${i}" aria-pressed="${i==S.g}"><span class="th"><span class="art ${x[1]}"></span></span><span>${x[0]}<small>${i==0&&S.st=="two"?"Tienes que elegir":"Al día"}</small></span></button>`).join("")}<div class="con"><span class="dot"></span>Switch conectada</div></div><div class="det"><h3>${g[0]}</h3>`+(two?`<p class="mut">Has avanzado en los dos aparatos. Elige con cuál sigues; la otra se guarda y podrás recuperarla.</p><div class="sides"><div class="sideb"><b>Switch</b>Hoy, 18:42<br><button>Usar la de Switch</button></div><div class="sideb"><b>PC</b>Hoy, 17:15<br><button>Usar la del PC</button></div></div>`:`<p class="mut">La misma partida está en el PC y en la Switch.</p>`)+`<h4>Versiones guardadas</h4><div class="hist">${[["Hoy, 16:20","PC"],["Ayer, 23:05","Switch"],["Ayer, 19:30","PC"],["21 de diciembre, 20:12","Switch"],["20 de diciembre, 18:47","PC"]].map(h=>`<div><span>${h[0]}<small>${h[1]}</small></span><button class="lnk">Recuperar</button></div>`).join("")}</div></div></div>`;
+}
+document.addEventListener("click",e=>{const t=e.target.closest("[data-b],[data-g],[data-set] button");if(!t)return;const box=t.closest("#sw,#win");if(t.dataset.b)S.brand=t.dataset.b;else if(t.dataset.g)S.g=+t.dataset.g;else S[t.parentNode.dataset.set]=t.dataset.v;const gi=t.dataset.g;draw();if(gi&&box)document.querySelector(`#${box.id} [data-g="${gi}"]`).focus({preventScroll:true})});
+draw();
+</script></body></html>

@@ -21,7 +21,8 @@ entenderse sin ayuda.
 
 ## Requisito añadido: interfaz y marca
 
-Pedido por el usuario el 2026-12-23, después de aprobar este diseño. **Falta diseñarlo.**
+Pedido por el usuario el 2026-12-23, después de aprobar este diseño. Tiene su propio
+[diseño](2026-12-23-interfaz-y-marca-design.md).
 
 - La app de Switch tendrá interfaz gráfica, parecida al menú de la propia consola, para que parezca
   una app del sistema.
