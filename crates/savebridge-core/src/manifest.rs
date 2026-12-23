@@ -9,9 +9,9 @@ pub const PROTOCOL_VERSION: u64 = 1;
 pub const MANIFEST_NAME: &str = "savebridge-manifest.json";
 /// Folder the Switch app adds with the title name; it is not save data.
 const TITLE_NAME_DIR: &str = "Title_Name";
-/// Files that emulators keep beside a save to describe their own container.
+/// Files that emulators and JKSV keep beside a save to describe its container.
 /// They stay on the device they belong to.
-pub(crate) const LOCAL_FILES: [&str; 1] = [".yuzu_save_size"];
+pub(crate) const LOCAL_FILES: [&str; 2] = [".yuzu_save_size", ".nx_save_meta.bin"];
 
 /// True for a path, relative to a save folder, that must not be transferred.
 pub(crate) fn is_local(relative: &str) -> bool {

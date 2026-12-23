@@ -453,6 +453,7 @@ fn emulator_files_stay_on_their_own_device() {
     let src = s.t.0.join("src");
     write_tree(&src, &new());
     fs::write(src.join(LOCAL), b"SENDER").unwrap();
+    fs::write(src.join(".nx_save_meta.bin"), b"JKSV").unwrap();
     let source = SourceTitle {
         title_id: TID.into(),
         folder: src,
