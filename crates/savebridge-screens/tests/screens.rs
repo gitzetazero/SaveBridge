@@ -69,7 +69,7 @@ fn model(on: u64, off: u64) -> Model {
         now: Some(moment(2026, 12, 23)),
         address: Some("192.0.2.10".into()),
         problem: None,
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
     }
 }
 

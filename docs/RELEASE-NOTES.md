@@ -1,11 +1,31 @@
-**First test version. Make a copy of your saves before you use it.** · **Primera versión de prueba. Haz
-una copia de tus partidas antes de usarla.**
+**Test version. Make a copy of your saves before you use it.** · **Versión de prueba. Haz una copia de
+tus partidas antes de usarla.**
 
-SaveBridge keeps the latest save on both a Nintendo Switch with Atmosphère and the Fritchii emulator on
-Windows, over your own network. It works with Pokémon Pokopia.
+SaveBridge keeps the latest save on both a Nintendo Switch with Atmosphère and the Fritchii or
+Eden emulator on Windows, over your own network.
 
 SaveBridge mantiene la última partida en una Nintendo Switch con Atmosphère y en el emulador Fritchii
-de Windows, por tu propia red. Funciona con Pokémon Pokopia.
+o Eden de Windows, por tu propia red.
+
+## New in 0.2 · Novedades de la 0.2
+
+**Update both the console and the PC.** 0.1 and 0.2 do not talk to each other, and 0.1 on the PC may say
+that the pairing code is wrong. Your link, games and earlier versions stay.
+
+- Turn on any game from the PC, with its name and picture. Only Pokémon Pokopia with Fritchii has been
+  checked; the others say *Not checked*.
+- Eden, also at the same time as Fritchii.
+- Only the saves that changed are read, and each game waits only for its own emulator.
+- A cut at the end of a copy no longer causes a needless question.
+
+**Actualiza la consola y el PC.** La 0.1 y la 0.2 no se entienden entre sí, y la 0.1 del PC puede decir
+que el código no es correcto. Se conservan la vinculación, los juegos y las versiones guardadas.
+
+- Activa cualquier juego desde el PC, con su nombre y su icono. Solo está comprobado Pokémon Pokopia
+  con Fritchii; en los demás pone «Sin comprobar».
+- Eden, también a la vez que Fritchii.
+- Solo se leen las partidas que han cambiado, y cada juego espera solo a su emulador.
+- Un corte al final de una copia ya no provoca una pregunta innecesaria.
 
 | File | |
 |---|---|

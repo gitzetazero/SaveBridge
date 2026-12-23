@@ -29,9 +29,17 @@ El agente arranca solo con la consola. Si prefieres probar primero la app, no co
 
 1. En la consola, abre SaveBridge y entra en **PC**. Aparece un código que dura dos minutos.
 2. Escribe el código en SaveBridge del PC.
-3. Si el PC no encuentra Fritchii, elige la carpeta que contiene `fritchii.exe`. Comprueba qué partida de
-   la Switch va con qué perfil y pulsa **Activar**. Si las dos partidas son distintas, pregunta
+3. Si el PC no encuentra tu emulador, elige la carpeta que contiene `fritchii.exe` o `eden.exe`.
+
+## Activar tus juegos
+
+1. En el PC, abre **Añadir juegos**. Elige el usuario de la Switch, el emulador y su perfil.
+2. Marca los juegos y pulsa el botón. Si las dos partidas de un juego son distintas, SaveBridge pregunta
    cuál usar y guarda la otra.
+
+Si un juego aún no se puede activar, pone qué le falta. Lo normal es que haya que abrirlo una vez en el
+emulador. «Sin comprobar» significa que nadie ha probado ese juego con ese emulador: guarda una copia de
+su partida.
 
 Si el PC no encuentra la consola, comprueba que están en la misma red y escribe en el PC la dirección
 que se ve en la consola.
@@ -41,6 +49,12 @@ que se ve en la consola.
 No hay que hacer nada. Cuando los dos están encendidos, el que se quedó atrás recibe la última
 partida. Espera unos segundos al encender la consola antes de abrir el juego: con el juego abierto,
 la partida no se toca.
+
+## Actualizar desde la 0.1
+
+Actualiza los dos. Con la consola apagada, descomprime el nuevo `SaveBridge-Switch.zip` en la tarjeta y
+sustituye los archivos. En el PC, cierra SaveBridge desde su icono junto al reloj y cambia
+`SaveBridge.exe`. No hay que vincularlos otra vez. Hasta que los dos estén actualizados no se copia nada.
 
 ## Quitarlo
 

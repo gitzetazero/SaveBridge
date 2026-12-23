@@ -1,13 +1,25 @@
 # Compatibility
 
-The first version is for testing. This is what has been checked so far.
+SaveBridge is being tested. This is what has been checked so far.
 
 | Target | Evidence | Status |
 |---|---|---|
 | Fritchii | One portable Windows install of v6.5 inspected on 2026-12-23. Saves are plain files in `user/nand/user/save/0000000000000000/<profile id>/<title id>/`, with an emulator file `.yuzu_save_size` | Works with SaveBridge 0.1.0 on that install, reported by the tester on 2026-12-23 |
 | Ounce2NX runtime saves | Its README and usage, GUI and FAQ pages do not say which title ID a converted game uses or whether its saves match other platforms (read 2026-12-23). The tested console used `0100289584648000` for Pokopia, and Fritchii `0400A3A01EE4C000` | Unverified; validate title IDs, owner/profile and save compatibility on hardware |
 | Switch 1 with Atmosphère | One console with SaveBridge 0.1.0, reported by the tester on 2026-12-23 | Works with Pokémon Pokopia. The firmware version was not recorded |
+| Eden | Its source code, main branch, read on 2026-12-23: folders, settings and profiles. Simulated folders in the tests | Not tried yet with the real program |
+| Other games | Switch 1 games normally have the same title ID on the console and in the emulator | Not checked. The app says so. A save with another ID can be chosen by hand |
 | Other emulators | None | Not checked. Do not assume they use the same folders |
+
+## What does not work yet
+
+- Ryubing and other emulators based on Ryujinx, which store saves in another way.
+- Saves that belong to the whole console, such as the island of Animal Crossing.
+- Creating the save of a game that was never opened on that side.
+- The same game in two emulators, or for two users, at the same time.
+- An Eden save that is linked to the one of Ryujinx.
+- Saves that do not fit in a single write. The console limits how much it can write without a risk of
+  leaving half a save, and each game sets its own limit. The app shows which ones.
 
 ## Tested on a console
 

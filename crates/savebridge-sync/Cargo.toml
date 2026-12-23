@@ -1,6 +1,6 @@
 [package]
 name = "savebridge-sync"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Decides which save is current and copies it between a PC and a console"
 license = "MIT"

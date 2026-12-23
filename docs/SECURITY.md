@@ -14,6 +14,8 @@ SaveBridge is in early development. This describes the code in this repository.
   still ask Windows for it.
 - **The console's key is not encrypted.** It is on the SD card, in `config/SaveBridge`. Whoever copies it
   can pretend to be that console. If you lose the card, unlink the Switch on the PC.
+- **The paired PC sees every user save of the console**, with the names of its users and games. It copies
+  only the games that were turned on. A game turned off on the console is never read or replaced.
 - **No cloud.** Devices talk only over the local network. Do not forward the ports to the Internet.
 
 ## Not done yet

@@ -2421,7 +2421,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "savebridge-console"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "savebridge-link",
@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "savebridge-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "savebridge-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "savebridge-link",
@@ -2455,7 +2455,7 @@ dependencies = [
 
 [[package]]
 name = "savebridge-pc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "savebridge-screens"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "png",
  "tiny-skia",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "savebridge-sync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "savebridge-core",
  "savebridge-link",
