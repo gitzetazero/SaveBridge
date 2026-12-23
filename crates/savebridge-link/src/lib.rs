@@ -6,8 +6,14 @@
 
 extern crate alloc;
 
+mod channel;
 mod error;
+mod message;
 mod session;
 
+pub use channel::{Channel, Io, MAX_DATA, MAX_MESSAGE};
 pub use error::{LinkError, Refusal};
+pub use message::{
+    FileMeta, Fingerprint, Listing, MAX_FILES, Request, Response, SaveId, SaveInfo, VERSION,
+};
 pub use session::{Identity, Key, Mode, Rng, Session, new_code};

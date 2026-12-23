@@ -1,5 +1,10 @@
 #![allow(dead_code)]
 
+use std::{
+    net::{TcpListener, TcpStream},
+    time::Duration,
+};
+
 use savebridge_link::Identity;
 
 /// Predictable, so only fit for tests.
@@ -14,4 +19,17 @@ pub fn rng(out: &mut [u8]) {
 
 pub fn identity() -> Identity {
     Identity::generate(rng).unwrap()
+}
+
+/// Two ends of a local connection.
+pub fn sockets() -> (TcpStream, TcpStream) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let b = l.accept().unwrap().0;
+    for s in [&a, &b] {
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_nodelay(true).unwrap();
+    }
+    (a, b)
 }
