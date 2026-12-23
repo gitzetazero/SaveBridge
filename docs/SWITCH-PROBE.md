@@ -12,14 +12,24 @@ Estado: compila; pendiente de probar en una consola.
 - Las pruebas de escritura usan una partida propia, `0500536176654272`, que se borra al final.
 - No cambia Atmosphère ni ningún archivo que ya esté en la tarjeta SD.
 - El registro queda en `switch/savebridge-probe/log.txt`. No guarda usuarios, redes, direcciones IP
-  ni códigos. Sí guarda los identificadores de los juegos que inspecciones.
+  ni códigos. De cada partida que inspecciones guarda el identificador del juego, el tamaño y la
+  fecha del último guardado.
 
 ## Antes de empezar
 
 1. Haz con JKSV una copia de las partidas que te importen y cópialas al PC.
-2. Copia al PC la tarjeta SD, al menos las carpetas `atmosphere`, `config` y `switch`.
+2. Copia al PC la tarjeta SD, al menos las carpetas `atmosphere`, `config`, `switch` y, si
+   existe, `emuMMC`.
 3. Si tienes emuMMC, haz las pruebas ahí.
 4. Comprueba que la consola tiene al menos 200 MB libres en su memoria interna y batería suficiente.
+
+## Archivos
+
+Se compilan en GitHub Actions, en el flujo «Switch probe», y se descargan de su última ejecución:
+
+- `savebridge-probe`: la app de la consola.
+- `savebridge-probe-pc`: `peer.exe`, para el PC.
+- `savebridge-probe-module`: el módulo, para la segunda parte.
 
 ## Primera parte: la app
 
@@ -47,12 +57,16 @@ En orden, con ningún juego abierto:
 
 1. `1 Replace the test save` debe decir `PASS`.
 2. `2 Replace without committing` debe decir `PASS`.
-3. `3 Power cut`: cuando lo pida, mantén pulsado el botón de encendido hasta que se apague.
-4. Enciende la consola, abre la app y elige `4 After the power cut`. Debe decir `PASS`.
-5. `5 Delete the test save` debe decir `PASS`.
+3. `3 Power cut`: cuando lo pida, mantén pulsado el botón de encendido **hasta que la pantalla se
+   quede en negro**, unos 15 segundos. Saldrá un menú: ignóralo, no elijas «Apagar» y sigue pulsando.
+4. Enciende la consola, abre la app y elige `4 After a power cut`. Debe decir `PASS`.
+5. `5 Power cut while committing`: espera unos segundos y corta la corriente igual que antes.
+6. Enciende la consola y elige otra vez `4 After a power cut`. Debe decir `PASS`.
+7. `6 Delete the test save` debe decir `PASS`.
 
-La prueba 3 corta la corriente mientras se escribe. Está pensada para afectar solo a la partida de
-prueba, pero ningún apagón forzado está libre de riesgo; por eso las copias van primero.
+Las pruebas 3 y 5 cortan la corriente mientras se escribe. Están pensadas para afectar solo a la
+partida de prueba, pero ningún apagón forzado está libre de riesgo; por eso las copias van primero.
+La 5 demuestra poco con un solo intento: el corte puede no coincidir con la confirmación.
 
 ### D. Transferencia cifrada
 
@@ -60,7 +74,8 @@ prueba, pero ningún apagón forzado está libre de riesgo; por eso las copias v
 2. En el PC, abre una terminal en la carpeta de `peer.exe` y ejecuta el comando que muestra la
    consola. Debe terminar con `OK`.
 3. Repítelo tres veces. El código cambia en cada intento.
-4. Hazlo una vez con el código mal escrito. Debe fallar en los dos lados y aparecer otro código.
+4. Hazlo una vez cambiando un número o una letra del código por un `7`, o por un `8` si ya era un `7`.
+   Debe fallar en los dos lados y aparecer otro código.
 
 Si no encuentra la consola, añade al final la dirección que se ve en pantalla.
 
@@ -72,7 +87,7 @@ raíz de la tarjeta. Añade una carpeta nueva y no sustituye nada.
 1. Enciende la consola con wifi y espera un minuto.
 2. Ponla en reposo y despiértala tres veces, esperando medio minuto cada vez. Al volver la red debe
    verse un rectángulo azul con `SaveBridge` durante tres segundos.
-3. Abre un juego y espera 20 segundos. Debe verse el mismo aviso y el juego seguir bien.
+3. Abre un juego que no te importe, sin nada pendiente de guardar, y espera 20 segundos. Debe verse el mismo aviso y el juego seguir bien.
 4. Apaga, quita el wifi en los ajustes, enciende y espera un minuto. Después vuelve a activarlo.
 
 ## Si algo va mal
@@ -84,7 +99,7 @@ raíz de la tarjeta. Añade una carpeta nueva y no sustituye nada.
 
 ## Al terminar
 
-1. En la app, ejecuta `5 Delete the test save` si no lo has hecho.
+1. En la app, ejecuta `6 Delete the test save` si no lo has hecho.
 2. Copia al PC `switch/savebridge-probe/log.txt`.
 3. Borra de la tarjeta `switch/savebridge-probe.nro`, `switch/savebridge-probe` y
    `atmosphere/contents/4200000000005B01`.

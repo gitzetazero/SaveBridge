@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <switch.h>
 
 #define LOG_DIR "sdmc:/switch/savebridge-probe"
@@ -23,5 +24,6 @@ bool log_line(const char *fmt, ...) {
     ok = vfprintf(f, fmt, args) >= 0 && ok;
     va_end(args);
     ok = fputc('\n', f) != EOF && ok;
+    ok = fflush(f) == 0 && fsync(fileno(f)) == 0 && ok;  // closing does not flush
     return fclose(f) == 0 && ok;
 }

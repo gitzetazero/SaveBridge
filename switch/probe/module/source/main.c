@@ -140,9 +140,11 @@ static bool connected(void) {
            status == NifmInternetConnectionStatus_Connected;
 }
 
-// Stops early if the console goes to sleep again.
+// Measures from start. The timeout counts from now, because the clock may
+// already run while the bootloader waits. Stops if the console sleeps again.
 static bool wait_for_network(const char *after, u64 start) {
-    while (ms_since(start) < NETWORK_TIMEOUT_MS && !g_sleeping) {
+    u64 begin = armGetSystemTick();
+    while (ms_since(begin) < NETWORK_TIMEOUT_MS && !g_sleeping) {
         if (connected()) {
             log_line("module: network ready %lu ms after %s", ms_since(start), after);
             return true;
@@ -171,7 +173,7 @@ int main(void) {
 
     Result nifm = nifmInitialize(NifmServiceType_User);
     if (R_FAILED(nifm)) log_line("module: network service 0x%x", nifm);
-    else if (wait_for_network("power on", 0)) test_sockets();
+    else if (wait_for_network("module start", armGetSystemTick())) test_sockets();
 
     unsigned wakes = 0;
     bool was_open = false;

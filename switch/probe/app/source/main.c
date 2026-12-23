@@ -138,34 +138,81 @@ static void test_uncommitted(void) {
     wait_for_b();
 }
 
-static void test_power_cut(void) {
-    const char *name = "3 power cut";
+// Left behind by a power cut. Holds the number of the test that was running.
+#define CUT_MARKER "sdmc:/switch/savebridge-probe/cut.tmp"
+
+static bool mark_cut(char test) {
+    FILE *f = fopen(CUT_MARKER, "w");
+    if (!f) return false;
+    bool ok = fputc(test, f) != EOF && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    return fclose(f) == 0 && ok;
+}
+
+static bool is_whole(int fill) {
+    return fill == 0xA1 || fill == 0xD4;
+}
+
+// Keeps writing until the power goes. Test 3 never commits. Test 5 commits
+// two complete saves in turn, so the cut can land inside a commit.
+static void cut_power(const char *name, char test, bool commit) {
     if (!start_write_test(name)) return;
-    if (commit_check() != 0xA1) {
+    if (!is_whole(commit_check()) || (!commit && commit_check() != 0xA1)) {
         printf("Run test 1 first.\n");
         wait_for_b();
         return;
     }
-    printf("The console will keep writing without committing.\n\n"
-           "HOLD THE POWER BUTTON until it turns off.\n"
-           "Then open this app and run '4 after power cut'.\n");
+    if (!mark_cut(test)) {
+        printf("Cannot write to the SD card.\n");
+        wait_for_b();
+        return;
+    }
+    printf("The console is now writing without pause.\n\n"
+           "HOLD THE POWER BUTTON until the screen goes black (about 15 seconds).\n"
+           "A menu will appear: ignore it, do NOT choose 'Turn off', keep holding.\n\n"
+           "Then start the console and run '4 After a power cut'.\n");
     consoleUpdate(NULL);
     Result rc = 0;
-    while (appletMainLoop() && R_SUCCEEDED(rc)) rc = commit_replace(0xC3, false);
-    printf("\nStopped: 0x%x\n", rc);
-    log_line("%s: stopped rc=0x%x", name, rc);
+    for (unsigned i = 0; appletMainLoop() && R_SUCCEEDED(rc); i++)
+        rc = commit_replace(!commit ? 0xC3 : i % 2 ? 0xA1 : 0xD4, commit);
+    unlink(CUT_MARKER);
+    printf("\nStopped without a power cut: 0x%x\n", rc);
+    log_line("%s: stopped without a cut rc=0x%x", name, rc);
     wait_for_b();
+}
+
+static void test_power_cut(void) {
+    cut_power("3 power cut", '3', false);
+}
+
+static void test_power_cut_commit(void) {
+    cut_power("5 power cut while committing", '5', true);
 }
 
 static void test_after_power_cut(void) {
     const char *name = "4 after power cut";
     if (!start_write_test(name)) return;
-    finish_check(name, 0, 0xA1);
+    FILE *f = fopen(CUT_MARKER, "r");
+    int test = f ? fgetc(f) : EOF;
+    if (f) fclose(f);
+    if (test != '3' && test != '5') {
+        printf("NOT VALID: no power cut happened during test 3 or 5.\n");
+        log_line("%s: not valid, no cut", name);
+        wait_for_b();
+        return;
+    }
+    int found = commit_check();
+    bool pass = test == '3' ? found == 0xA1 : is_whole(found);
+    printf("After test %c: found %d\n%s\n\nOnly valid if you held the button until it went black.\n",
+           test, found, pass ? "PASS" : "FAIL");
+    if (log_line("%s: test=%c found=%d %s", name, test, found, pass ? "PASS" : "FAIL"))
+        unlink(CUT_MARKER);
+    else
+        printf("CANNOT WRITE LOG\n");
     wait_for_b();
 }
 
 static void test_clean(void) {
-    const char *name = "5 delete test save";
+    const char *name = "6 delete test save";
     if (!start_write_test(name)) return;
     Result rc = commit_remove();
     printf("Result 0x%x\n%s\n", rc, R_SUCCEEDED(rc) ? "PASS" : "FAIL");
@@ -177,7 +224,7 @@ static void test_clean(void) {
 static void draw_network(const char *code, const char *last) {
     struct in_addr address = {.s_addr = gethostid()};
     consoleClear();
-    printf("Encrypted transfer\n\nOn the PC run:\n\n  peer %.4s-%.4s-%.4s-%.4s\n\n", code, code + 4,
+    printf("Encrypted transfer\n\nOn the PC run:\n\n  .\\peer.exe %.4s-%.4s-%.4s-%.4s\n\n", code, code + 4,
            code + 8, code + 12);
     printf("If it cannot find the console, add this address: %s\n\n%s\n\nB back\n",
            inet_ntoa(address), last);
@@ -221,8 +268,9 @@ static const Item ITEMS[] = {
     {"1 Replace the test save", test_normal},
     {"2 Replace without committing", test_uncommitted},
     {"3 Power cut", test_power_cut},
-    {"4 After the power cut", test_after_power_cut},
-    {"5 Delete the test save", test_clean},
+    {"4 After a power cut", test_after_power_cut},
+    {"5 Power cut while committing", test_power_cut_commit},
+    {"6 Delete the test save", test_clean},
     {"Encrypted transfer", screen_network},
 };
 #define ITEM_COUNT (sizeof(ITEMS) / sizeof(ITEMS[0]))
