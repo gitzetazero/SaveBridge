@@ -1,0 +1,4 @@
+cx_Freeze
+dearpygui
+keyboard
+requests

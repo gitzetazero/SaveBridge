@@ -1,0 +1,32 @@
+# Read-only upstream reference snapshot (separate nested git repository)
+upstream-NX-Save-Sync/
+
+# Python bytecode and tool caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# SaveBridge transaction/staging data and local downloads
+.savebridge/
+transactions/
+*.partial
+temp/
+temp.zip
+
+# Local desktop configuration and generated build output
+config.json
+desktop/config.json
+desktop/temp/
+desktop/temp.zip
+desktop/build/
+desktop/dist/
+build/
+dist/
