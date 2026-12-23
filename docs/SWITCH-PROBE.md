@@ -4,7 +4,7 @@ Programa desechable que responde a las dudas del
 [diseño de la sincronización](superpowers/specs/2026-12-23-sincronizacion-automatica-design.md).
 **No es SaveBridge** y no sirve para pasar partidas.
 
-Estado: compila; pendiente de probar en una consola.
+Estado: la app se ha probado en una consola. Falta una parte del apartado A, un paso del D y el módulo.
 
 ## Qué toca y qué no
 
@@ -105,5 +105,28 @@ raíz de la tarjeta. Añade una carpeta nueva y no sustituye nada.
    `atmosphere/contents/4200000000005B01`.
 
 ## Resultados
+
+### App, 2026-12-23
+
+Switch 1 con Atmosphère. Una sola consola y una sola ejecución de cada corte.
+
+| Prueba | Resultado |
+|---|---|
+| A. Número de confirmación | Leer y abrir el juego no lo cambian. **Falta comprobar que cambia al guardar en un juego**; en la partida de prueba sí cambió |
+| B. Juego abierto | La partida del juego abierto da el error `0xe02` y no se puede leer. Las de los demás juegos sí |
+| C. Sustituir 8 MB de una vez | PASS, en 276 ms |
+| C. Escribir sin confirmar | PASS: queda la partida anterior |
+| C. Corte de corriente al escribir | PASS: queda la partida anterior |
+| C. Corte de corriente al confirmar | PASS: queda una partida completa. Con un solo intento es un indicio, no una demostración |
+| D. Transferencia cifrada de 8 MB | PASS tres veces: ida y vuelta en unos 3 segundos |
+| D. Código incorrecto | Falta probarlo en la consola |
+| Rust enlazado con `libnx` | Funciona |
+
+`Game open: yes` sale en todas las partidas porque indica si hay algún juego abierto, no cuál.
+
+El PC no encontró la consola sin escribir su dirección: la búsqueda salía por un adaptador de red
+virtual. Ahora pregunta por todos los adaptadores; falta confirmarlo con la consola.
+
+### Módulo
 
 Pendiente.

@@ -19,6 +19,15 @@ entenderse sin ayuda.
 - No perder nunca una partida: toda la que se sustituye queda guardada antes.
 - Molestar lo mínimo: una sola pregunta posible y avisos solo cuando sirven.
 
+## Requisito añadido: interfaz y marca
+
+Pedido por el usuario el 2026-12-23, después de aprobar este diseño. **Falta diseñarlo.**
+
+- La app de Switch tendrá interfaz gráfica, parecida al menú de la propia consola, para que parezca
+  una app del sistema.
+- La app de PC también tendrá interfaz gráfica.
+- SaveBridge necesita una marca propia.
+
 ## Fuera de alcance
 
 - Nube, cuentas, servidores o cualquier otro intermediario.
