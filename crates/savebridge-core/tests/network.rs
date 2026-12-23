@@ -186,5 +186,53 @@ fn a_title_without_a_folder_is_reported() {
         &mut |_| None,
         &mut |_, _| {},
     );
-    assert!(matches!(result, Err(Error::MissingMapping(id)) if id == TID));
+    assert!(
+        matches!(&result, Err(Error::MissingMapping(id)) if id == TID),
+        "{result:?}"
+    );
+}
+
+/// The Switch app reads a request once, so it must arrive in one piece.
+#[test]
+fn the_request_is_sent_in_one_piece() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut request = [0; 1024];
+        let n = s.read(&mut request).unwrap();
+        request[..n].to_vec()
+    });
+    let t = Temp::new();
+    assert!(receive(&t.0, port).is_err());
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("GET / HTTP/1.1\r\n"), "{request:?}");
+    assert!(request.ends_with("\r\n\r\n"), "{request:?}");
+}
+
+#[test]
+fn the_server_accepts_a_request_in_pieces() {
+    let t = Temp::new();
+    let zip = t.0.join("out.zip");
+    let body = vec![7u8; 3 << 20];
+    fs::write(&zip, &body).unwrap();
+    let server = ArchiveServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = server.local_addr().unwrap();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| server.run(&zip));
+        let result = (|| -> std::io::Result<Vec<u8>> {
+            let mut s = std::net::TcpStream::connect(address)?;
+            s.set_nodelay(true)?;
+            for part in ["GE", "T / HTTP/1.1\r\nHost: x\r", "\n\r\n"] {
+                s.write_all(part.as_bytes())?;
+                thread::sleep(Duration::from_millis(30));
+            }
+            let mut response = Vec::new();
+            s.read_to_end(&mut response)?;
+            Ok(response)
+        })();
+        server.stop();
+        running.join().unwrap().unwrap();
+        assert!(result.unwrap().ends_with(&body));
+    });
 }
