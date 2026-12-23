@@ -319,6 +319,7 @@ name = "savebridge-link"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "savebridge-link",
  "serde",
  "sha2",
  "snow",

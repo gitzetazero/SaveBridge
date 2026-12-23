@@ -6,11 +6,15 @@
 
 extern crate alloc;
 
+mod agent;
 mod channel;
 mod error;
+#[cfg(feature = "fake")]
+pub mod fake;
 mod message;
 mod session;
 
+pub use agent::{Agent, Console, fits};
 pub use channel::{Channel, Io, MAX_DATA, MAX_MESSAGE};
 pub use error::{LinkError, Refusal};
 pub use message::{

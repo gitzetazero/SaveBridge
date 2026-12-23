@@ -10,6 +10,8 @@ publish = false
 [features]
 default = ["std"]
 std = ["serde/std"]
+# A simulated console, for tests.
+fake = ["std"]
 
 [dependencies]
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
@@ -21,3 +23,6 @@ snow = { version = "0.10.3", default-features = false, features = [
     "use-chacha20poly1305",
     "use-sha2",
 ] }
+
+[dev-dependencies]
+savebridge-link = { path = ".", features = ["fake"] }
