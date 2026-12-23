@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/savebridge-console", "crates/savebridge-core", "crates/savebridge-link", "crates/savebridge-sync", "crates/savebridge-pc", "crates/savebridge-screens"]
-exclude = ["switch/probe/crypto"]
+exclude = ["switch/native", "switch/probe/crypto"]
 
 # Unoptimised encryption makes the tests needlessly slow.
 [profile.dev.package."*"]
