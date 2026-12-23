@@ -52,6 +52,8 @@ pub struct Screen {
     page: Page,
     selected: usize,
     code: String,
+    /// The message about a new link was already there.
+    paired: bool,
     address: String,
     show_address: bool,
     save: usize,
@@ -73,7 +75,7 @@ impl Cx<'_> {
     }
 
     fn live(&self) -> bool {
-        matches!(self.view.phase, Phase::Connected | Phase::Working)
+        self.view.phase.is_live()
     }
 
     /// Saves on the console that are not synchronized yet.
@@ -125,6 +127,7 @@ impl Screen {
             page: Page::Game,
             selected: 0,
             code: String::new(),
+            paired: false,
             address: String::new(),
             show_address: false,
             save: 0,
@@ -141,9 +144,11 @@ impl Screen {
             extra,
             out: Vec::new(),
         };
-        if matches!(view.message, Some(Message::Paired(_))) {
+        let paired = matches!(view.message, Some(Message::Paired(_)));
+        if paired && !self.paired {
             self.code.clear();
         }
+        self.paired = paired;
         self.selected = self.selected.min(view.games.len().saturating_sub(1));
         let side = Frame::new()
             .fill(cx.p.side)
@@ -178,7 +183,7 @@ impl Screen {
                     ui.label(l.phase(cx.view.phase));
                 });
                 let check = Button::new(l.pick("Comprobar ahora", "Check now"));
-                let idle = cx.view.phase != Phase::Working;
+                let idle = !cx.view.phase.is_checking();
                 if cx.view.config.console.is_some() && ui.add_enabled(idle, check).clicked() {
                     cx.send(Command::Check);
                 }

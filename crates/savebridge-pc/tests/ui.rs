@@ -242,6 +242,7 @@ fn every_state_has_its_words() {
         Status::GameOpen,
         Status::Changed,
         Status::CreateOnConsole,
+        Status::OtherUser,
         Status::TooBig,
         Status::Failed("why".into()),
     ];
@@ -328,4 +329,17 @@ fn a_message_leaves_room_for_the_game() {
         press(&mut h, "Cerrar");
         assert!(matches!(&sent(&h)[..], [Command::Dismiss]));
     }
+}
+
+#[test]
+fn a_code_can_be_typed_after_unlinking() {
+    let mut view = unpaired();
+    view.message = Some(Message::Paired("Switch".into()));
+    let mut h = open(Lang::Es, view);
+    h.get_by_label("Código de la Switch").focus();
+    h.run_steps(2);
+    h.get_by_label("Código de la Switch").type_text("ABCD");
+    h.run_steps(3);
+    press(&mut h, "Vincular");
+    assert!(matches!(&sent(&h)[..], [Command::Pair { code, .. }] if code == "ABCD"));
 }

@@ -74,6 +74,11 @@ impl Client {
         Ok(open(addr, Mode::Sync, session, name)?.0)
     }
 
+    /// Key of the console at the other end.
+    pub fn console(&self) -> Key {
+        self.0.peer()
+    }
+
     fn ask(&mut self, request: &Request) -> Result<Response, SyncError> {
         self.0.send(request)?;
         self.answer()

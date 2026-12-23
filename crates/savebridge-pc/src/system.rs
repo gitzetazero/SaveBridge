@@ -88,7 +88,7 @@ pub struct Process {
     pub path: Option<PathBuf>,
 }
 
-/// Every running program, or `None` if Windows does not say.
+/// Every other running program, or `None` if Windows does not say.
 pub fn processes() -> Option<Vec<Process>> {
     // SAFETY: plain call; the result is checked and closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -102,10 +102,12 @@ pub fn processes() -> Option<Vec<Process>> {
     // SAFETY: the snapshot is valid and `entry` is writable.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
     while more != 0 {
-        all.push(Process {
-            name: text(&entry.szExeFile),
-            path: program_path(entry.th32ProcessID),
-        });
+        if entry.th32ProcessID != std::process::id() {
+            all.push(Process {
+                name: text(&entry.szExeFile),
+                path: program_path(entry.th32ProcessID),
+            });
+        }
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &mut entry) };
     }

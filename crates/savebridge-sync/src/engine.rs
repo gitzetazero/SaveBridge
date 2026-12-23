@@ -15,9 +15,13 @@ use savebridge_core::{
     receive_titles_checked, recover_if,
     transaction::Check,
 };
-use savebridge_link::{Fingerprint, LinkError, Listing, Refusal, SaveId, SaveInfo, fits};
+use savebridge_link::{Fingerprint, Key, LinkError, Listing, Refusal, SaveId, SaveInfo, fits};
+use sha2::{Digest, Sha256};
 
-use crate::{Choice, Client, Decision, Side, State, SyncError, decide, folder_listing, state};
+use crate::{
+    Choice, Client, Decision, Side, State, SyncError, decide, folder_listing,
+    state::{self, GameState},
+};
 
 /// The same game on both devices.
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +79,8 @@ pub enum Outcome {
     Waiting(Wait),
     /// The game must be opened once on the console to create its save.
     CreateOnConsole,
+    /// The console has saves of this game, but none of the linked user.
+    OtherUser,
     TooBig,
     Failed(String),
 }
@@ -191,17 +197,23 @@ impl Engine {
         if (self.emulator_open)() {
             return Ok(Restored::EmulatorOpen);
         }
+        let before = self.state.get(id);
+        let mut game = before;
+        // It was about the save that is being replaced.
+        game.choice = None;
         // Otherwise the console's newer save would silently replace this one.
-        let mut game = self.state.get(id);
         if game.shared == wanted {
             game.shared = None;
-            self.state.set(id, game)?;
         }
+        self.state.set(id, game)?;
         let pc = folder_listing(&link.pc_folder)?.fingerprint();
         if pc == wanted {
             return Ok(Restored::Done);
         }
         let done = self.install_on_pc(&link, version, pc, VersionKind::Previous)?;
+        if done.is_some() {
+            self.state.set(id, before)?;
+        }
         Ok(match done {
             None => Restored::Done,
             Some(Wait::Changed) => Restored::Changed,
@@ -276,11 +288,21 @@ impl Engine {
         let pc_listing = folder_listing(&link.pc_folder)?;
         let pc = pc_listing.fingerprint();
         let Some(info) = saves.iter().find(|s| s.id == id) else {
+            let other = saves.iter().any(|s| s.id.title == id.title);
             return Ok(match pc {
+                _ if other => Outcome::OtherUser,
                 None => Outcome::Nothing,
                 Some(_) => Outcome::CreateOnConsole,
             });
         };
+        let pair = Some(pair_of(&client.console(), &link.pc_folder)?);
+        if self.state.get(&id).pair != pair {
+            let new = GameState {
+                pair,
+                ..GameState::default()
+            };
+            self.state.set(&id, new)?;
+        }
         let switch = self.refresh_mirror(client, info)?;
 
         let mut game = self.state.get(&id);
@@ -468,6 +490,14 @@ impl Engine {
         fs::create_dir_all(&path)?;
         Ok(path)
     }
+}
+
+fn pair_of(console: &Key, folder: &Path) -> Result<[u8; 32], SyncError> {
+    let folder = std::path::absolute(folder)?;
+    let mut hash = Sha256::new();
+    hash.update(console);
+    hash.update(folder.as_os_str().to_ascii_lowercase().as_encoded_bytes());
+    Ok(hash.finalize().into())
 }
 
 /// Why the saves in `folders` cannot be used yet, if a restore is unfinished.

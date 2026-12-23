@@ -11,6 +11,7 @@ const B: Fingerprint = Fingerprint([2; 32]);
 
 fn full() -> GameState {
     GameState {
+        pair: Some([4; 32]),
         shared: Some(A),
         switch: Some((u64::MAX, B)),
         choice: Some(Choice {

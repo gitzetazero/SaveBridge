@@ -87,7 +87,9 @@ impl Lang {
             Phase::Searching => self.pick("Buscando la Switch", "Looking for the Switch"),
             Phase::Absent => self.pick("Switch no conectada", "Switch not connected"),
             Phase::NoAnswer => self.pick("La Switch no responde", "The Switch does not answer"),
-            Phase::Working => self.pick("Comprobando las partidas", "Checking the saves"),
+            Phase::Comparing | Phase::Working => {
+                self.pick("Comprobando las partidas", "Checking the saves")
+            }
             Phase::Connected => self.pick("Switch conectada", "Switch connected"),
         }
     }
@@ -102,6 +104,7 @@ impl Lang {
             Status::InSync => self.pick("Al día", "Up to date"),
             Status::EmulatorOpen | Status::GameOpen => self.pick("En espera", "Waiting"),
             Status::CreateOnConsole => self.pick("Abre el juego", "Open the game"),
+            Status::OtherUser => self.pick("Elige el usuario", "Choose the user"),
             Status::TooBig | Status::Failed(_) => self.pick("No se ha podido", "Not possible"),
         }
     }
@@ -155,6 +158,10 @@ impl Lang {
             Status::CreateOnConsole => self.pick(
                 "Abre el juego una vez en la Switch para crear su partida.",
                 "Open the game once on the Switch to create its save.",
+            ),
+            Status::OtherUser => self.pick(
+                "Esta Switch no tiene partida del usuario que elegiste, pero sí de otro. En Ajustes, desactiva el juego y añádelo de nuevo para elegirlo.",
+                "This Switch has no save of the user you chose, but it has another user's. In Settings, turn the game off and add it again to choose.",
             ),
             Status::TooBig => self.pick(
                 "La partida del PC no cabe en el espacio que la Switch reserva para este juego. No se ha cambiado nada.",
@@ -219,8 +226,8 @@ impl Lang {
                 "Fritchii and its saves are not in that folder. Choose the one with fritchii.exe.",
             ),
             Message::Restored => self.pick(
-                "Versión recuperada en el PC. Pasará a la Switch en cuanto se conecte.",
-                "Version restored on the PC. It will go to the Switch when it connects.",
+                "Versión recuperada en el PC. Pasará a la Switch cuando se conecte; si allí has avanzado, te preguntará antes.",
+                "Version restored on the PC. It will go to the Switch when it connects; if you made progress there, you will be asked first.",
             ),
             Message::EmulatorOpen => self.pick(
                 "Cierra Fritchii y vuelve a intentarlo. No se ha cambiado nada.",

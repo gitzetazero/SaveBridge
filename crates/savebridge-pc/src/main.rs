@@ -49,6 +49,8 @@ struct App {
     tray: TrayIcon,
     picking: bool,
     quitting: bool,
+    /// Started with Windows, so the window waits to be asked for.
+    hide: bool,
 }
 
 fn data_folder() -> PathBuf {
@@ -98,8 +100,8 @@ fn run(lang: Lang) -> Result<(), Box<dyn std::error::Error>> {
         .with_title("SaveBridge")
         .with_inner_size([940.0, 620.0])
         .with_min_inner_size([760.0, 460.0])
-        .with_visible(!has("--background"))
         .with_icon(icon.clone());
+    let background = has("--background");
     let native = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -109,7 +111,8 @@ fn run(lang: Lang) -> Result<(), Box<dyn std::error::Error>> {
         native,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            let app = App::new(lang, &cc.egui_ctx, demo, options, instance, icon)?;
+            let mut app = App::new(lang, &cc.egui_ctx, demo, options, instance, icon)?;
+            app.hide = background;
             Ok(Box::new(app))
         }),
     );
@@ -200,6 +203,7 @@ impl App {
             tray,
             picking: false,
             quitting: false,
+            hide: false,
         };
         app.refresh();
         Ok(app)
@@ -247,6 +251,11 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if std::mem::take(&mut self.hide) {
+            // eframe shows the window after the first frame, whatever the
+            // viewport says, and obeys this afterwards.
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
         while let Ok(signal) = self.signals.try_recv() {
             match signal {
                 Signal::Show => {

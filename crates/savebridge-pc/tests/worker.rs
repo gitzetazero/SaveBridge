@@ -340,3 +340,104 @@ fn a_damaged_file_is_told() {
     fs::write(s.t.0.join("data/config.json"), b"x").unwrap();
     assert_eq!(s.start().view().message, Some(Message::ConfigDamaged));
 }
+
+#[test]
+fn a_returning_console_is_not_up_to_date_yet() {
+    let s = setup();
+    s.play_pc(b"0");
+    s.switch.add_save(GAME, &[("save", b"0")]);
+    let w = Arc::new(s.ready());
+    status(&w, Status::InSync);
+    s.on.store(false, Ordering::SeqCst);
+    wait(&w, |v| v.phase == Phase::Absent);
+    s.switch.play(&GAME, "save", b"1");
+    let seen = Arc::new(Mutex::new(None));
+    let (worker, view) = (w.clone(), seen.clone());
+    s.switch.after_listing(0, move |_| {
+        *view.lock().unwrap() = Some(worker.view().phase)
+    });
+    s.on.store(true, Ordering::SeqCst);
+    wait(&w, |v| v.phase == Phase::Connected);
+    let seen = seen.lock().unwrap().unwrap();
+    assert_eq!(format!("{seen:?}"), "Comparing");
+}
+
+#[test]
+fn a_locked_state_is_tried_again() {
+    let s = setup();
+    s.play_pc(b"0");
+    s.switch.add_save(GAME, &[("save", b"0")]);
+    let state = s.t.0.join("data/sync/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, br#"{"version":99,"games":{}}"#).unwrap();
+    let w = s.ready();
+    wait(&w, |v| matches!(v.games[0].status, Status::Failed(_)));
+    fs::remove_file(state).unwrap();
+    status(&w, Status::InSync);
+}
+
+#[test]
+fn a_restore_that_did_nothing_keeps_the_question() {
+    let s = setup();
+    s.play_pc(b"0");
+    s.switch.add_save(GAME, &[("save", b"0")]);
+    let w = s.ready();
+    status(&w, Status::InSync);
+    s.play_pc(b"1");
+    wait(&w, |v| !v.games[0].versions.is_empty());
+    s.on.store(false, Ordering::SeqCst);
+    wait(&w, |v| v.phase == Phase::Absent);
+    s.play_pc(b"2");
+    s.switch.play(&GAME, "save", b"3");
+    s.on.store(true, Ordering::SeqCst);
+    let v = wait(&w, asks);
+    s.on.store(false, Ordering::SeqCst);
+    wait(&w, |v| v.phase == Phase::Absent);
+    s.emulator_open.store(true, Ordering::SeqCst);
+    let version = v.games[0].versions[0].path.clone();
+    w.send(Command::Restore { id: GAME, version });
+    let v = wait(&w, |v| v.message == Some(Message::EmulatorOpen));
+    assert!(asks(&v), "{v:#?}");
+}
+
+#[test]
+fn a_new_profile_shows_nothing_old() {
+    let s = setup();
+    s.play_pc(b"0");
+    s.switch.add_save(GAME, &[("save", b"0")]);
+    let w = s.ready();
+    status(&w, Status::InSync);
+    s.on.store(false, Ordering::SeqCst);
+    wait(&w, |v| v.phase == Phase::Absent);
+    let mut game = game_link();
+    game.profile = "F".repeat(32);
+    w.send(Command::SetGames(vec![game.clone()]));
+    let v = wait(&w, |v| v.config.games[0] == game);
+    wait(&w, |v| v.games[0].status == Status::Unknown);
+    drop(v);
+}
+
+#[test]
+fn a_console_that_cannot_be_remembered_is_not_searched() {
+    let s = setup();
+    let w = s.start();
+    fs::create_dir(s.t.0.join("data/config.json")).unwrap();
+    let code = s.served.agent().begin_pairing();
+    w.send(Command::Pair {
+        code,
+        address: None,
+    });
+    let v = wait(&w, |v| matches!(v.message, Some(Message::Error(_))));
+    assert_eq!(v.phase, Phase::Unpaired);
+}
+
+#[test]
+fn forgetting_clears_the_message() {
+    let s = setup();
+    let w = s.start();
+    s.pair(&w);
+    assert!(matches!(w.view().message, Some(Message::Paired(_))));
+    w.send(Command::Forget);
+    let v = wait(&w, |v| v.phase == Phase::Unpaired);
+    assert_eq!(v.message, None);
+}

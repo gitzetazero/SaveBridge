@@ -95,8 +95,22 @@ pub enum Phase {
     Absent,
     /// It is on the network but does not accept this PC.
     NoAnswer,
+    /// Checking for the first time since it appeared.
+    Comparing,
+    /// Checking again.
     Working,
     Connected,
+}
+
+impl Phase {
+    /// True if what was seen of the saves still counts as current.
+    pub fn is_live(self) -> bool {
+        matches!(self, Phase::Working | Phase::Connected)
+    }
+
+    pub fn is_checking(self) -> bool {
+        matches!(self, Phase::Working | Phase::Comparing)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +130,7 @@ pub enum Status {
     GameOpen,
     Changed,
     CreateOnConsole,
+    OtherUser,
     TooBig,
     Failed(String),
 }
@@ -306,6 +321,7 @@ impl Work {
     fn open_engine(&mut self) {
         // The old one holds the lock.
         self.engine = None;
+        let old_links = std::mem::take(&mut self.links);
         self.links = match self.current.config.links() {
             Ok(links) => links,
             Err(e) => {
@@ -317,16 +333,22 @@ impl Work {
         let install = self.current.config.emulator.clone();
         let emulator_open = Box::new(move || open(install.as_deref()));
         let data = self.options.data.join("sync");
+        let mut failed = None;
         match Engine::new(data, self.links.clone(), emulator_open) {
             Ok(engine) => self.engine = Some(engine),
-            Err(e) => self.fail(e),
+            Err(e) => {
+                self.fail(&e);
+                failed = Some(e.to_string());
+            }
         }
         let old = std::mem::take(&mut self.current.games);
         self.current.games = self
             .links
             .iter()
             .map(|l| {
+                let same = |o: &Link| o.id() == l.id() && o.pc_folder == l.pc_folder;
                 let known = old.iter().find(|g| g.id == l.id());
+                let known = known.filter(|_| old_links.iter().any(same));
                 known.cloned().unwrap_or(GameView {
                     id: l.id(),
                     name: l.game.name,
@@ -337,7 +359,30 @@ impl Work {
                 })
             })
             .collect();
+        if let Some(why) = failed {
+            for g in &mut self.current.games {
+                g.status = Status::Failed(why.clone());
+            }
+        }
         self.list_versions();
+    }
+
+    /// Tries again if the engine could not start before. What was wrong is
+    /// told once, and then only in the state of each game.
+    fn retry_engine(&mut self) {
+        if self.engine.is_none() {
+            let message = self.current.message.clone();
+            self.open_engine();
+            self.current.message = message;
+        }
+    }
+
+    /// The engine, or `None` after telling the user why.
+    fn engine(&mut self) -> Option<&mut Engine> {
+        if self.engine.is_none() {
+            self.open_engine();
+        }
+        self.engine.as_mut()
     }
 
     fn list_versions(&mut self) {
@@ -394,7 +439,7 @@ impl Work {
             Command::Pair { code, address } => return self.pair(&code, address),
             Command::Restore { id, version } => return self.restore(&id, &version),
             Command::Choose { id, choice } => {
-                if let Some(engine) = &mut self.engine
+                if let Some(engine) = self.engine()
                     && let Err(e) = engine.choose(&id, choice)
                 {
                     self.fail(e);
@@ -404,6 +449,7 @@ impl Work {
             Command::Forget => {
                 config.console = None;
                 self.current.available.clear();
+                self.current.message = None;
             }
             Command::SetEmulator(folder) => {
                 if !fritchii::is_install(&folder) {
@@ -476,9 +522,14 @@ impl Work {
                         name: found.name.clone(),
                     });
                     self.current.available.clear();
-                    self.say(Message::Paired(found.name));
-                    self.current.phase = Phase::Searching;
-                    return self.apply(config);
+                    let saved = self.apply(config);
+                    if saved {
+                        self.current.phase = Phase::Searching;
+                        self.say(Message::Paired(found.name));
+                    } else {
+                        self.current.phase = before;
+                    }
+                    return saved;
                 }
                 Err(SyncError::Io(_)) => {}
                 Err(_) => answered = true,
@@ -493,11 +544,12 @@ impl Work {
     }
 
     fn restore(&mut self, id: &SaveId, version: &Path) -> bool {
-        let Some(engine) = &mut self.engine else {
+        let Some(engine) = self.engine() else {
             return false;
         };
         let done = engine.restore(id, version);
         self.list_versions();
+        let changed = matches!(done, Ok(Restored::Done));
         match done {
             Ok(Restored::Done) => self.say(Message::Restored),
             Ok(Restored::EmulatorOpen) => self.say(Message::EmulatorOpen),
@@ -505,7 +557,7 @@ impl Work {
             Err(e) => self.fail(e),
         }
         // What was shown described the save that is no longer there.
-        if let Some(g) = self.current.games.iter_mut().find(|g| g.id == *id) {
+        if changed && let Some(g) = self.current.games.iter_mut().find(|g| g.id == *id) {
             g.status = Status::Unknown;
         }
         true
@@ -529,7 +581,10 @@ impl Work {
                 return;
             }
         };
-        self.current.phase = Phase::Working;
+        self.current.phase = match self.current.phase {
+            Phase::Connected => Phase::Working,
+            _ => Phase::Comparing,
+        };
         self.publish();
         self.current.phase = match self.sync(&mut client) {
             Ok(()) => Phase::Connected,
@@ -541,6 +596,7 @@ impl Work {
         let saves = client.saves()?;
         let supported = |id: &SaveId| GAMES.iter().any(|g| g.switch_title == id.title);
         self.current.available = saves.iter().map(|s| s.id).filter(supported).collect();
+        self.retry_engine();
         let Some(engine) = &mut self.engine else {
             return Ok(());
         };
@@ -592,6 +648,7 @@ impl Work {
                 Outcome::Waiting(Wait::GameOpen) => Status::GameOpen,
                 Outcome::Waiting(Wait::Changed) => Status::Changed,
                 Outcome::CreateOnConsole => Status::CreateOnConsole,
+                Outcome::OtherUser => Status::OtherUser,
                 Outcome::TooBig => Status::TooBig,
                 Outcome::Failed(why) => Status::Failed(why),
             };

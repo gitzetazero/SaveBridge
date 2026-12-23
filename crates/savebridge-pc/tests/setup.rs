@@ -126,9 +126,16 @@ fn recognizes_the_running_emulator() {
 
 #[test]
 fn sees_running_programs() {
-    let own = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let all = system::processes().unwrap();
-    assert!(all.iter().any(|p| p.path.as_ref() == Some(&own)));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let ping = |p: &system::Process| p.name.eq_ignore_ascii_case("ping.exe") && p.path.is_some();
+    assert!(all.iter().any(ping));
 }
 
 #[test]
@@ -155,4 +162,11 @@ fn an_unreadable_key_is_kept_and_reported() {
         assert_eq!(fs::read_to_string(kept).unwrap(), *content);
         assert!(!load_identity(&path).unwrap().1);
     }
+}
+
+#[test]
+fn this_program_is_not_the_emulator() {
+    let own = std::env::current_exe().unwrap();
+    let all = system::processes().unwrap();
+    assert!(!all.iter().any(|p| p.path.as_ref() == Some(&own)));
 }

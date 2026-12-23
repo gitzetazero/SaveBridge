@@ -46,6 +46,11 @@ const MOVED_TO_PC: Outcome = Outcome::Moved { to: Side::Pc };
 impl Setup {
     /// Starts SaveBridge, as after a restart.
     fn engine(&self) -> Engine {
+        self.engine_with("emulator/pc", GAME.user)
+    }
+
+    fn engine_with(&self, folder: &str, user: [u8; 16]) -> Engine {
+        let first = SaveId { user, ..GAME };
         let link = |game, id: SaveId, folder| Link {
             game,
             user: id.user,
@@ -59,7 +64,7 @@ impl Setup {
         Engine::new(
             self.t.0.join("data"),
             vec![
-                link(&GAMES[0], GAME, "emulator/pc"),
+                link(&GAMES[0], first, folder),
                 link(&SECOND, OTHER, "second/pc"),
             ],
             Box::new(closed),
@@ -630,4 +635,84 @@ fn restoring_the_shared_save_asks_if_the_console_went_on() {
     assert_eq!(s.engine().restore(&GAME, &version).unwrap(), Restored::Done);
     assert!(matches!(s.sync(), Outcome::Ask { .. }));
     s.assert_saves(b"0", b"3");
+}
+
+#[test]
+fn another_folder_starts_from_nothing() {
+    let s = setup().shared();
+    write_tree(&s.t.0.join("emulator/old"), &[("save", b"old")]);
+    let mut engine = s.engine_with("emulator/old", GAME.user);
+    let report = engine.sync(&mut s.console.connect());
+    assert!(
+        matches!(report.outcomes[0].1, Outcome::Ask { .. }),
+        "{report:?}"
+    );
+    s.assert_saves(b"0", b"0");
+}
+
+#[test]
+fn another_console_starts_from_nothing() {
+    let mut s = setup().shared();
+    // A copy of the same console, with an older save.
+    s.console = console();
+    s.play_switch(b"old");
+    assert!(matches!(s.sync(), Outcome::Ask { .. }));
+    s.assert_saves(b"0", b"old");
+}
+
+/// Both sides have "0" again, after "1".
+fn with_history() -> Setup {
+    let s = setup().shared();
+    for data in [b"1", b"0"] {
+        s.play_pc(data);
+        assert_eq!(s.sync(), MOVED_TO_SWITCH);
+    }
+    s
+}
+
+fn find(s: &Setup, data: &[u8]) -> PathBuf {
+    let engine = s.engine();
+    let mut all = engine.versions(&GAME, Side::Pc).unwrap();
+    all.extend(engine.versions(&GAME, Side::Switch).unwrap());
+    let found = all.iter().find(|v| read_tree(&v.path)["save"] == data);
+    found.unwrap().path.clone()
+}
+
+#[test]
+fn a_restore_that_did_nothing_is_forgotten() {
+    let s = with_history();
+    s.play_pc(b"2");
+    let version = find(&s, b"0");
+    let mut engine = s.engine();
+    s.closed_for.store(1, Ordering::Relaxed);
+    assert_eq!(
+        engine.restore(&GAME, &version).unwrap(),
+        Restored::EmulatorOpen
+    );
+    drop(engine);
+    s.closed_for.store(usize::MAX, Ordering::Relaxed);
+    assert_eq!(s.sync(), MOVED_TO_SWITCH);
+    s.assert_saves(b"2", b"2");
+}
+
+#[test]
+fn restoring_cancels_an_earlier_answer() {
+    let s = with_history();
+    s.play_pc(b"2");
+    s.play_switch(b"3");
+    s.choose(Side::Switch);
+    for data in [b"1", b"2"] {
+        let version = find(&s, data);
+        assert_eq!(s.engine().restore(&GAME, &version).unwrap(), Restored::Done);
+    }
+    assert!(matches!(s.sync(), Outcome::Ask { .. }));
+    s.assert_saves(b"2", b"3");
+}
+
+#[test]
+fn a_save_of_another_user_is_told_apart() {
+    let s = setup().shared();
+    let mut engine = s.engine_with("emulator/pc", [9; 16]);
+    let report = engine.sync(&mut s.console.connect());
+    assert_eq!(format!("{:?}", report.outcomes[0].1), "OtherUser");
 }
