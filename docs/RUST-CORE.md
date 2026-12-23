@@ -45,7 +45,7 @@ a full MinGW-w64 or the Visual Studio build tools.
 - Restoring an older version from the history is a manual copy.
 - Running emulators are not detected. A save that is open is refused only if the emulator's file
   locks prevent moving it.
-- Nothing has been tested on a Switch. A Pokopia save exported on a Switch 1 with JKSV was restored
+- No SaveBridge code has run on a Switch. A Pokopia save exported on a Switch 1 with JKSV was restored
   into Fritchii with this core and loaded in the game. See [compatibility](COMPATIBILITY.md).
 - Title IDs can differ between devices for the same game. The caller chooses the destination for
   each incoming title; there is no built-in table of equivalent IDs.

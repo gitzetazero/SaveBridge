@@ -25,7 +25,7 @@ Last reviewed: 2026-12-20 (updated after Phase 1 desktop work). “Unverified”
 | Game | From | To | Result |
 |---|---|---|---|
 | Pokémon Pokopia | Switch 1 running the game through Ounce2NX, exported with JKSV | Fritchii v6.5 on Windows | Loaded with the console's progress on 2026-12-23, reported by the tester. Saving afterwards was not tested. Game versions were not recorded |
-| Pokémon Pokopia | Fritchii | Switch 1 | Not tested |
+| Pokémon Pokopia | Fritchii v6.5 on Windows, packed as a plain ZIP | The same Switch 1, restored with JKSV | Loaded on 2026-12-23, reported by the tester. The SaveBridge Switch app and network transfer were not involved |
 
 ## Support policy
 
