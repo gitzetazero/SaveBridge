@@ -1,9 +1,12 @@
 // Disposable probe. See docs/superpowers/plans/2026-12-23-prueba-en-consola.md.
+#include <arpa/inet.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <switch.h>
 
 #include "commit.h"
 #include "log.h"
+#include "net.h"
 #include "saves.h"
 #include "sbp.h"
 
@@ -170,6 +173,44 @@ static void test_clean(void) {
     wait_for_b();
 }
 
+// The code is only shown on screen, never logged.
+static void draw_network(const char *code, const char *last) {
+    struct in_addr address = {.s_addr = gethostid()};
+    consoleClear();
+    printf("Encrypted transfer\n\nOn the PC run:\n\n  peer %.4s-%.4s-%.4s-%.4s\n\n", code, code + 4,
+           code + 8, code + 12);
+    printf("If it cannot find the console, add this address: %s\n\n%s\n\nB back\n",
+           inet_ntoa(address), last);
+}
+
+static void screen_network(void) {
+    consoleClear();
+    Result rc = socketInitializeDefault();
+    NetServer server = {-1, -1};
+    if (R_FAILED(rc) || !net_open(&server)) {
+        printf("Cannot open the network: 0x%x\n", rc);
+        log_line("network: open failed rc=0x%x", rc);
+        if (R_SUCCEEDED(rc)) socketExit();
+        wait_for_b();
+        return;
+    }
+    char code[SBP_CODE_LEN + 1], last[128] = "Waiting for the PC";
+    sbp_new_code(code);
+    draw_network(code, last);
+    while (appletMainLoop() && !(buttons() & HidNpadButton_B)) {
+        int s = net_wait(&server, 50);
+        if (s < 0) continue;
+        NetResult r = net_echo(s, code);
+        snprintf(last, sizeof(last), "%s (%s): handshake %lu ms, receive %lu ms, send %lu ms",
+                 r.ok ? "PASS" : "FAIL", r.step, r.handshake_ms, r.receive_ms, r.send_ms);
+        log_line("network: %s", last);
+        sbp_new_code(code);  // each code works for one attempt
+        draw_network(code, last);
+    }
+    net_close(&server);
+    socketExit();
+}
+
 typedef struct {
     const char *name;
     void (*run)(void);
@@ -182,6 +223,7 @@ static const Item ITEMS[] = {
     {"3 Power cut", test_power_cut},
     {"4 After the power cut", test_after_power_cut},
     {"5 Delete the test save", test_clean},
+    {"Encrypted transfer", screen_network},
 };
 #define ITEM_COUNT (sizeof(ITEMS) / sizeof(ITEMS[0]))
 
