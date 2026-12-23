@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <switch.h>
 
+#include "commit.h"
 #include "log.h"
 #include "saves.h"
 #include "sbp.h"
@@ -77,6 +78,98 @@ static void screen_saves(void) {
     }
 }
 
+// The write tests need a working log, because one of them cuts the power.
+static bool start_write_test(const char *name) {
+    consoleClear();
+    printf("%s\n\n", name);
+    if (!log_line("%s: begin", name)) {
+        printf("Cannot write the log, so this test is disabled.\n");
+        wait_for_b();
+        return false;
+    }
+    printf("Working...\n");
+    consoleUpdate(NULL);
+    return true;
+}
+
+static void finish_check(const char *name, Result rc, int expected) {
+    int found = commit_check();
+    bool pass = R_SUCCEEDED(rc) && found == expected;
+    printf("Result 0x%x\nFound  %d, expected %d\n%s\n", rc, found, expected, pass ? "PASS" : "FAIL");
+    if (!log_line("%s: rc=0x%x found=%d expected=%d %s", name, rc, found, expected,
+                  pass ? "PASS" : "FAIL"))
+        printf("CANNOT WRITE LOG\n");
+}
+
+static Result prepare(void) {
+    AccountUid uid;
+    s32 total = 0;
+    Result rc = accountInitialize(AccountServiceType_System);
+    if (R_FAILED(rc)) return rc;
+    rc = accountListAllUsers(&uid, 1, &total);
+    accountExit();
+    if (R_SUCCEEDED(rc) && total == 0) rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
+    return R_SUCCEEDED(rc) ? commit_prepare(uid) : rc;
+}
+
+static void test_normal(void) {
+    const char *name = "1 normal";
+    if (!start_write_test(name)) return;
+    Result rc = prepare();
+    u64 before = commit_id(), start = armGetSystemTick();
+    if (R_SUCCEEDED(rc)) rc = commit_replace(0xA1, true);
+    u64 ms = armTicksToNs(armGetSystemTick() - start) / 1000000, after = commit_id();
+    printf("Time   %lu ms\nCommit %016lx -> %016lx\n", ms, before, after);
+    log_line("%s: ms=%lu commit %016lx -> %016lx", name, ms, before, after);
+    finish_check(name, rc, 0xA1);
+    wait_for_b();
+}
+
+static void test_uncommitted(void) {
+    const char *name = "2 uncommitted";
+    if (!start_write_test(name)) return;
+    u64 before = commit_id();
+    Result rc = commit_replace(0xB2, false);
+    log_line("%s: commit %016lx -> %016lx", name, before, commit_id());
+    finish_check(name, rc, 0xA1);
+    wait_for_b();
+}
+
+static void test_power_cut(void) {
+    const char *name = "3 power cut";
+    if (!start_write_test(name)) return;
+    if (commit_check() != 0xA1) {
+        printf("Run test 1 first.\n");
+        wait_for_b();
+        return;
+    }
+    printf("The console will keep writing without committing.\n\n"
+           "HOLD THE POWER BUTTON until it turns off.\n"
+           "Then open this app and run '4 after power cut'.\n");
+    consoleUpdate(NULL);
+    Result rc = 0;
+    while (appletMainLoop() && R_SUCCEEDED(rc)) rc = commit_replace(0xC3, false);
+    printf("\nStopped: 0x%x\n", rc);
+    log_line("%s: stopped rc=0x%x", name, rc);
+    wait_for_b();
+}
+
+static void test_after_power_cut(void) {
+    const char *name = "4 after power cut";
+    if (!start_write_test(name)) return;
+    finish_check(name, 0, 0xA1);
+    wait_for_b();
+}
+
+static void test_clean(void) {
+    const char *name = "5 delete test save";
+    if (!start_write_test(name)) return;
+    Result rc = commit_remove();
+    printf("Result 0x%x\n%s\n", rc, R_SUCCEEDED(rc) ? "PASS" : "FAIL");
+    log_line("%s: rc=0x%x", name, rc);
+    wait_for_b();
+}
+
 typedef struct {
     const char *name;
     void (*run)(void);
@@ -84,6 +177,11 @@ typedef struct {
 
 static const Item ITEMS[] = {
     {"Saves (read only)", screen_saves},
+    {"1 Replace the test save", test_normal},
+    {"2 Replace without committing", test_uncommitted},
+    {"3 Power cut", test_power_cut},
+    {"4 After the power cut", test_after_power_cut},
+    {"5 Delete the test save", test_clean},
 };
 #define ITEM_COUNT (sizeof(ITEMS) / sizeof(ITEMS[0]))
 
