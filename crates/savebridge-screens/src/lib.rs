@@ -5,6 +5,14 @@
 
 extern crate alloc;
 
+mod font;
+mod paint;
+mod screens;
+mod text;
+
+pub use paint::Rect;
+pub use screens::Screens;
+
 use alloc::{string::String, vec::Vec};
 
 pub const WIDTH: usize = 1280;
@@ -127,7 +135,10 @@ pub enum Action {
     Pair,
     CancelPairing,
     Forget,
-    SetGame { title: u64, on: bool },
+    SetGame {
+        title: u64,
+        on: bool,
+    },
     SetNotices(bool),
     Quit,
 }

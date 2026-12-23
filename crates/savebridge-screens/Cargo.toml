@@ -8,5 +8,8 @@ repository = "https://github.com/gitzetazero/SaveBridge"
 publish = false
 
 [dependencies]
-fontdue = { version = "0.9.5", default-features = false, features = ["hashbrown"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["no-std-float"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["no-std-float"] }
+
+[dev-dependencies]
+png = "0.18.1"
