@@ -1,4 +1,5 @@
 // What the Rust code needs from the console. See savebridge.h.
+#include <stddef.h>
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,6 +107,11 @@ uint32_t sbc_users(SbcEachUser each, void *context) {
     return rc;
 }
 
+// How the names are stored, since firmware 21. This libnx has no field for it.
+#define TITLES_FORMAT 0x3215
+_Static_assert(offsetof(NacpStruct, neighbor_detection_client_configuration) == TITLES_FORMAT + 3,
+               "the fields have moved");
+
 uint32_t sbc_game(uint64_t title, SbcGotGame got, void *context) {
     NsApplicationControlData *data = malloc(sizeof(*data));
     if (!data) return MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
@@ -122,7 +128,7 @@ uint32_t sbc_game(uint64_t title, SbcGotGame got, void *context) {
         NacpLanguageEntry *entry = NULL;
         const char *name = NULL;
         // Any other format is compressed.
-        if (data->nacp.titles_data_format == 0 &&
+        if (((const u8 *)&data->nacp)[TITLES_FORMAT] == 0 &&
             R_SUCCEEDED(nsGetApplicationDesiredLanguage(&data->nacp, &entry)) && entry) {
             entry->name[sizeof(entry->name) - 1] = 0;
             name = entry->name;
