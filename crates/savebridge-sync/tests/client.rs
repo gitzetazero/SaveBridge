@@ -95,7 +95,8 @@ fn local_files_stay_here() {
     assert_eq!(read_tree(&into), tree(&[("a", b"1")]));
     fs::write(into.join(".yuzu_save_size"), b"s").unwrap();
     client.replace(&GAME, before, &into).unwrap();
-    assert_eq!(c.switch.files(&GAME), tree(&[("a", b"1")]));
+    let kept = tree(&[("a", b"1"), (".nx_save_meta.bin", b"m")]);
+    assert_eq!(c.switch.files(&GAME), kept);
 }
 
 #[test]

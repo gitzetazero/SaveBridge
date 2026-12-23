@@ -10,9 +10,10 @@ use std::{
 };
 
 use savebridge_core::{
-    Archive, Limits, RecoveryOutcome, SourceTitle, build_archive, check_paths,
+    Archive, Error, Limits, Recovery, RecoveryOutcome, SourceTitle, build_archive, check_paths,
     history::{Version, VersionKind, list_versions},
-    receive_titles_keeping, recover,
+    receive_titles_checked, recover_if,
+    transaction::Check,
 };
 use savebridge_link::{Fingerprint, LinkError, Listing, Refusal, SaveId, SaveInfo, fits};
 
@@ -84,6 +85,9 @@ pub struct Report {
     /// What ended the synchronization early. The missing games were not
     /// finished.
     pub error: Option<SyncError>,
+    /// Saves that recovering an interrupted restore moved to the history, and
+    /// that may have newer progress. The user should know.
+    pub set_aside: Vec<PathBuf>,
 }
 
 pub struct Engine {
@@ -91,11 +95,16 @@ pub struct Engine {
     links: Vec<Link>,
     state: State,
     emulator_open: Box<dyn Fn() -> bool + Send>,
+    /// Not reported yet.
+    set_aside: Vec<PathBuf>,
     _lock: File,
 }
 
+const EMULATOR_OPEN: Outcome = Outcome::Waiting(Wait::EmulatorOpen);
+
 impl Engine {
-    /// `data` belongs to SaveBridge. Finishes any interrupted restore.
+    /// `data` belongs to SaveBridge. Finishes any interrupted restore, except
+    /// those of PC saves while the emulator is open.
     pub fn new(
         data: PathBuf,
         links: Vec<Link>,
@@ -110,14 +119,27 @@ impl Engine {
             }
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        recover(&data.join("transactions"))?;
-        Ok(Engine {
+        let mut engine = Engine {
             state: State::load(&data.join("state.json"))?,
             data,
             links,
             emulator_open,
+            set_aside: Vec::new(),
             _lock: lock,
-        })
+        };
+        engine.recover()?;
+        Ok(engine)
+    }
+
+    fn recover(&mut self) -> Result<Vec<Recovery>, SyncError> {
+        let own = std::path::absolute(&self.data)?;
+        let open = &self.emulator_open;
+        let done = recover_if(&self.data.join("transactions"), &mut |folders| {
+            folders.iter().all(|f| f.starts_with(&own)) || !open()
+        })?;
+        self.set_aside
+            .extend(done.iter().flat_map(|r| r.conflicts.iter().cloned()));
+        Ok(done)
     }
 
     /// Records the user's answer. The next synchronization applies it if both
@@ -156,6 +178,7 @@ impl Engine {
         if let Err(e) = self.sync_all(client, &mut report.outcomes) {
             report.error = Some(e);
         }
+        report.set_aside = std::mem::take(&mut self.set_aside);
         report
     }
 
@@ -164,7 +187,7 @@ impl Engine {
         client: &mut Client,
         outcomes: &mut Vec<(SaveId, Outcome)>,
     ) -> Result<(), SyncError> {
-        let recoveries = recover(&self.data.join("transactions"))?;
+        let recoveries = self.recover()?;
         let saves = client.saves()?;
         for link in self.links.clone() {
             let id = link.id();
@@ -173,17 +196,18 @@ impl Engine {
                 std::path::absolute(self.mirror(&id))?,
             ];
             // Until it is repaired, that folder may not hold the real save.
-            let blocked = recoveries.iter().find_map(|r| match &r.outcome {
-                RecoveryOutcome::Pending(why)
-                    if r.destinations.is_empty()
-                        || r.destinations.iter().any(|d| own.contains(d)) =>
-                {
-                    Some(why.clone())
-                }
-                _ => None,
-            });
+            let blocked = recoveries
+                .iter()
+                .filter(|r| {
+                    r.destinations.is_empty() || r.destinations.iter().any(|d| own.contains(d))
+                })
+                .find_map(|r| match &r.outcome {
+                    RecoveryOutcome::Pending(why) => Some(Outcome::Failed(why.clone())),
+                    RecoveryOutcome::Postponed => Some(EMULATOR_OPEN),
+                    RecoveryOutcome::RolledBack | RecoveryOutcome::Completed => None,
+                });
             let result = match blocked {
-                Some(why) => Ok(Outcome::Failed(why)),
+                Some(outcome) => Ok(outcome),
                 None => self.sync_game(client, &link, &saves),
             };
             let outcome = match result {
@@ -208,7 +232,6 @@ impl Engine {
         link: &Link,
         saves: &[SaveInfo],
     ) -> Result<Outcome, SyncError> {
-        const EMULATOR_OPEN: Outcome = Outcome::Waiting(Wait::EmulatorOpen);
         if (self.emulator_open)() {
             return Ok(EMULATOR_OPEN);
         }
@@ -267,14 +290,37 @@ impl Engine {
                 if (self.emulator_open)() {
                     return Ok(EMULATOR_OPEN);
                 }
-                if folder_listing(&link.pc_folder)?.fingerprint() != pc {
-                    return Ok(Outcome::Waiting(Wait::Changed));
-                }
                 let keep = match choice {
                     Some(_) => VersionKind::Conflict,
                     None => VersionKind::Previous,
                 };
-                self.install(&id, &self.mirror(&id), &link.pc_folder, keep)?;
+                // Someone can play while the files are being copied, so the save
+                // is checked once it is out of the emulator's reach.
+                let mut wait = None;
+                let mut check = |replaced: Option<&Path>| {
+                    let now = match replaced {
+                        Some(folder) => inventory_fingerprint(folder)?,
+                        None => None,
+                    };
+                    if now != pc {
+                        wait = Some(Wait::Changed);
+                    } else if (self.emulator_open)() {
+                        wait = Some(Wait::EmulatorOpen);
+                    }
+                    match wait {
+                        Some(_) => Err(Error::Transaction("the PC save is in use".into())),
+                        None => Ok(()),
+                    }
+                };
+                let from = self.mirror(&id);
+                let result = self.install(&id, &from, &link.pc_folder, keep, &mut check);
+                match (result, wait) {
+                    // Any other error means that it could not be put back.
+                    (Err(SyncError::Core(Error::Transaction(_))), Some(wait)) => {
+                        return Ok(Outcome::Waiting(wait));
+                    }
+                    (result, _) => result?,
+                }
                 game.switch = self.state.get(&id).switch;
                 game.shared = switch;
                 Outcome::Moved { to: Side::Pc }
@@ -334,7 +380,7 @@ impl Engine {
         if let Some(parent) = mirror.parent() {
             fs::create_dir_all(parent)?;
         }
-        self.install(id, from, &mirror, keep)
+        self.install(id, from, &mirror, keep, &mut |_| Ok(()))
     }
 
     /// Replaces the save in `to`, whole or not at all.
@@ -344,6 +390,7 @@ impl Engine {
         from: &Path,
         to: &Path,
         keep: VersionKind,
+        check: Check,
     ) -> Result<(), SyncError> {
         let limits = Limits::default();
         let zip = self.data.join("install.zip");
@@ -357,7 +404,7 @@ impl Engine {
         let result = Archive::open(&zip, &limits).and_then(|mut archive| {
             let mut resolve = |_: &savebridge_core::Title| Some(to.to_path_buf());
             let state = self.data.join("transactions");
-            receive_titles_keeping(&mut archive, &mut resolve, &state, keep)
+            receive_titles_checked(&mut archive, &mut resolve, &state, keep, check)
         });
         let _ = fs::remove_file(&zip);
         result?;
@@ -372,6 +419,14 @@ impl Engine {
         }
         fs::create_dir_all(&path)?;
         Ok(path)
+    }
+}
+
+fn inventory_fingerprint(folder: &Path) -> Result<Option<Fingerprint>, Error> {
+    match folder_listing(folder) {
+        Ok(listing) => Ok(listing.fingerprint()),
+        Err(SyncError::Core(e)) => Err(e),
+        Err(e) => Err(Error::Transaction(e.to_string())),
     }
 }
 

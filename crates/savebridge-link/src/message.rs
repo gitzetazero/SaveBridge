@@ -81,10 +81,13 @@ impl Listing {
     }
 
     pub fn without_local_files(mut self) -> Listing {
-        self.files
-            .retain(|f| !LOCAL_FILES.iter().any(|l| l.eq_ignore_ascii_case(&f.path)));
+        self.files.retain(|f| !is_local(&f.path));
         self
     }
+}
+
+pub(crate) fn is_local(path: &str) -> bool {
+    LOCAL_FILES.iter().any(|l| l.eq_ignore_ascii_case(path))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

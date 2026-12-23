@@ -77,7 +77,8 @@ The PC downloads the console's save before replacing it. That copy and the repla
 [history](RUST-CORE.md#earlier-versions). A choice is valid only for the two saves the user was shown.
 
 If the connection is cut, each side has its old save or the new one, whole. The next synchronization
-finishes the work. The tests cut the connection after every record to check this.
+finishes the work. If the console's answer is lost and the user goes on playing there, SaveBridge cannot
+tell and asks which save to use. The tests cut the connection after every record to check this.
 
 ## Limits
 
@@ -93,4 +94,6 @@ finishes the work. The tests cut the connection after every record to check this
 - Someone who can read the console's SD card can copy its key and pass for it.
 - Someone on the network can connect first and use up a pairing code. They cannot pair with it, and the
   user only has to ask for another.
+- Someone on the network can connect to the console and send very slowly. It attends one device at a time,
+  so the PC cannot synchronize until they stop. No save is affected.
 - Someone on the network can see that two devices use SaveBridge, and when and how much they send.

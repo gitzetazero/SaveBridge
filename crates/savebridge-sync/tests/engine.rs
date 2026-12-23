@@ -329,6 +329,77 @@ fn emulator_opened_meanwhile_waits() {
 }
 
 #[test]
+fn emulator_opened_while_installing_waits() {
+    let s = setup().shared();
+    s.play_switch(b"1");
+    s.closed_for.store(2, Ordering::Relaxed);
+    assert_eq!(s.sync(), Outcome::Waiting(Wait::EmulatorOpen));
+    s.assert_saves(b"0", b"1");
+    s.closed_for.store(usize::MAX, Ordering::Relaxed);
+    assert_eq!(s.sync(), MOVED_TO_PC);
+}
+
+#[test]
+fn progress_saved_while_installing_is_kept() {
+    let s = setup().shared();
+    s.play_switch(b"1");
+    let link = Link {
+        game: &GAMES[0],
+        user: GAME.user,
+        pc_folder: s.pc(),
+    };
+    // The second check is the last one before the install begins.
+    let (pc, checks) = (s.pc(), AtomicUsize::new(0));
+    let closed = move || {
+        if checks.fetch_add(1, Ordering::Relaxed) == 1 {
+            write_tree(&pc, &[("save", b"played")]);
+        }
+        false
+    };
+    let mut e = Engine::new(s.t.0.join("data"), vec![link], Box::new(closed)).unwrap();
+    let report = e.sync(&mut s.console.connect());
+    drop(e);
+    assert_eq!(report.outcomes, [(GAME, Outcome::Waiting(Wait::Changed))]);
+    s.assert_saves(b"played", b"1");
+    assert!(matches!(s.sync(), Outcome::Ask { .. }));
+}
+
+#[test]
+fn recovery_waits_for_the_emulator_and_reports_what_it_kept() {
+    let s = setup().shared();
+    // SaveBridge stopped with the save set aside, and the emulator made another.
+    let id = "0".repeat(32);
+    let aside = s.t.0.join("emulator/.savebridge");
+    fs::create_dir_all(&aside).unwrap();
+    fs::rename(s.pc(), aside.join(format!("{id}.0.backup"))).unwrap();
+    s.play_pc(b"played");
+    let journal = serde_json::json!({
+        "schema": 2, "id": id, "created_at": "", "state": "preimage_saved",
+        "transfer_id": "t", "manifest_sha256": "",
+        "placements": [{
+            "destination": std::path::absolute(s.pc()).unwrap(), "title_id": "0",
+            "had_destination": true,
+            "files": [{"path": "save", "size": 1, "sha256": "0".repeat(64)}],
+        }],
+    });
+    let folder = s.t.0.join("data/transactions");
+    fs::write(folder.join(format!("{id}.json")), journal.to_string()).unwrap();
+
+    s.closed_for.store(0, Ordering::Relaxed);
+    let report = s.engine().sync(&mut s.console.connect());
+    assert_eq!(report.outcomes[0].1, Outcome::Waiting(Wait::EmulatorOpen));
+    assert!(report.set_aside.is_empty());
+    s.assert_saves(b"played", b"0");
+
+    s.closed_for.store(usize::MAX, Ordering::Relaxed);
+    let report = s.engine().sync(&mut s.console.connect());
+    assert_eq!(report.outcomes[0].1, Outcome::InSync);
+    assert_eq!(report.set_aside.len(), 1);
+    assert_eq!(read_tree(&report.set_aside[0])["save"], b"played");
+    s.assert_saves(b"0", b"0");
+}
+
+#[test]
 fn emulator_opened_before_sending_waits() {
     let s = setup().shared();
     s.play_pc(b"1");

@@ -17,8 +17,8 @@ const RESERVED_BLOCKS: u64 = 64;
 pub trait Console {
     /// Milliseconds that never go backwards.
     fn now_ms(&self) -> u64;
-    /// Remembers the paired PC across restarts.
-    fn save_peer(&mut self, peer: &Key) -> Result<(), Refusal>;
+    /// Remembers the paired PC across restarts, or forgets it.
+    fn save_peer(&mut self, peer: Option<&Key>) -> Result<(), Refusal>;
     fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal>;
     fn game_open(&mut self, title: u64) -> Result<bool, Refusal>;
     /// Reads and hashes the current save.
@@ -35,7 +35,8 @@ pub trait Console {
     fn stage_append(&mut self, path: &str, data: &[u8]) -> Result<(), Refusal>;
     /// Reads and hashes the staged files again.
     fn stage_listing(&mut self) -> Result<Listing, Refusal>;
-    /// Replaces the whole save with the staged files in ONE commit.
+    /// Replaces the whole save with the staged files in ONE commit. Keeps
+    /// `.nx_save_meta.bin` and `.yuzu_save_size`. Must fail if the game is open.
     fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal>;
 }
 
@@ -96,8 +97,9 @@ impl<C: Console> Agent<C> {
         self.peer
     }
 
-    pub fn forget_peer(&mut self) {
+    pub fn forget_peer(&mut self) -> Result<(), Refusal> {
         self.peer = None;
+        self.console.save_peer(None)
     }
 
     /// Attends one connection until it ends. An error is no reason to stop:
@@ -119,7 +121,7 @@ impl<C: Console> Agent<C> {
         let session = Session::pair(false, &self.identity, &code, self.rng)?;
         let mut c = Channel::accept(io, session)?;
         self.greet(&mut c, |agent, peer| {
-            agent.console.save_peer(&peer)?;
+            agent.console.save_peer(Some(&peer))?;
             agent.peer = Some(peer);
             Ok(())
         })
@@ -284,14 +286,14 @@ impl<C: Console> Agent<C> {
         if current.fingerprint() != expected {
             return Err(Refusal::Changed.into());
         }
+        // Hashing the save takes a while.
+        self.check_closed(id)?;
         self.console.replace(&id, &new)?;
 
-        let fingerprint = self
-            .console
-            .listing(&id)?
-            .fingerprint()
-            .ok_or(Refusal::BadData)?;
+        // In this order, a save made meanwhile has a newer number than ours.
         let commit = self.info(id)?.commit;
+        let stored = self.console.listing(&id)?.without_local_files();
+        let fingerprint = stored.fingerprint().ok_or(Refusal::BadData)?;
         c.send(&Response::Replaced {
             commit,
             fingerprint,

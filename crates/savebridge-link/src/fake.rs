@@ -1,6 +1,7 @@
 //! A simulated console in memory. It runs the real agent.
 
 use std::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     net::{SocketAddr, TcpListener, TcpStream},
     string::{String, ToString},
@@ -10,7 +11,7 @@ use std::{
     vec::Vec,
 };
 
-use crate::{Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo};
+use crate::{Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo, message::is_local};
 
 const MB: u64 = 1 << 20;
 
@@ -23,6 +24,7 @@ pub enum ReplaceFault {
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
+type Action = Box<dyn FnOnce(&FakeSwitch) + Send>;
 
 #[derive(Default)]
 struct Save {
@@ -41,6 +43,8 @@ struct Inner {
     stage_fails: bool,
     replace_fault: Option<ReplaceFault>,
     play_on_read: Option<(SaveId, String, Vec<u8>)>,
+    /// Listings to let pass, and what happens right after the next one.
+    on_listing: Option<(usize, Action)>,
     reads: usize,
     /// Never reused, so a commit number never comes back.
     commits: u64,
@@ -116,6 +120,11 @@ impl FakeSwitch {
         self.inner().play_on_read = Some((*id, path.into(), data.to_vec()));
     }
 
+    /// Runs `action` right after a save is listed, once `skip` listings passed.
+    pub fn after_listing(&self, skip: usize, action: impl FnOnce(&FakeSwitch) + Send + 'static) {
+        self.inner().on_listing = Some((skip, Box::new(action)));
+    }
+
     pub fn set_open(&self, title: u64, open: bool) {
         let mut inner = self.inner();
         if open {
@@ -159,8 +168,8 @@ impl Console for FakeSwitch {
         self.inner().now_ms
     }
 
-    fn save_peer(&mut self, peer: &Key) -> Result<(), Refusal> {
-        self.inner().peer = Some(*peer);
+    fn save_peer(&mut self, peer: Option<&Key>) -> Result<(), Refusal> {
+        self.inner().peer = peer.copied();
         Ok(())
     }
 
@@ -179,9 +188,22 @@ impl Console for FakeSwitch {
     }
 
     fn listing(&mut self, id: &SaveId) -> Result<Listing, Refusal> {
-        let inner = self.inner();
+        let mut inner = self.inner();
         let save = inner.save(id)?;
-        Ok(list(&save.files, &save.dirs))
+        let listing = list(&save.files, &save.dirs);
+        let action = match inner.on_listing.take() {
+            Some((0, action)) => Some(action),
+            Some((skip, action)) => {
+                inner.on_listing = Some((skip - 1, action));
+                None
+            }
+            None => None,
+        };
+        drop(inner);
+        if let Some(action) = action {
+            action(self);
+        }
+        Ok(listing)
     }
 
     fn read(
@@ -233,7 +255,9 @@ impl Console for FakeSwitch {
         if fault == Some(ReplaceFault::BeforeCommit) {
             return Err(Refusal::Storage(2));
         }
-        let files = std::mem::take(&mut inner.staged);
+        let mut files = std::mem::take(&mut inner.staged);
+        let old = inner.save(id)?.files.iter().filter(|(p, _)| is_local(p));
+        files.extend(old.map(|(p, d)| (p.clone(), d.clone())));
         inner.commit(*id, files, new.dirs.clone());
         match fault {
             Some(_) => Err(Refusal::Storage(2)),

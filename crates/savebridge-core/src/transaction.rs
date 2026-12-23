@@ -47,6 +47,10 @@ pub enum Event {
 
 pub type Hook<'a> = &'a mut dyn FnMut(Event) -> io::Result<()>;
 
+/// Last word on a restore, given the replaced save, already moved aside, or
+/// `None` if there was none. After an error it is put back.
+pub type Check<'a> = &'a mut dyn FnMut(Option<&Path>) -> Result<()>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
@@ -99,6 +103,8 @@ pub enum RecoveryOutcome {
     Completed,
     /// Nothing was lost, but the problem must be solved before retrying.
     Pending(String),
+    /// The caller did not allow it now. Nothing was touched.
+    Postponed,
 }
 
 #[derive(Debug, Clone)]
@@ -221,7 +227,13 @@ impl Transaction<'_> {
         fsutil::matches_inventory(tree, &self.journal.placements[index].files)
     }
 
-    fn run(&mut self, archive: &mut Archive, titles: &[Title], hook: Hook) -> Result<()> {
+    fn run(
+        &mut self,
+        archive: &mut Archive,
+        titles: &[Title],
+        check: Check,
+        hook: Hook,
+    ) -> Result<()> {
         for i in self.each() {
             self.stage(archive, i, &titles[i], hook)?;
         }
@@ -260,6 +272,14 @@ impl Transaction<'_> {
         self.record(State::PreimageSaved)
             .transaction("write journal")?;
         hook(Event::PreimageSaved).transaction("save previous version")?;
+        for i in self.each() {
+            let backup = self.paths(i).2;
+            check(
+                self.journal.placements[i]
+                    .had_destination
+                    .then_some(&*backup),
+            )?;
+        }
 
         self.record(State::Committing)
             .transaction("write journal")?;
@@ -491,17 +511,20 @@ pub fn receive_titles(
     resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
     state_root: &Path,
 ) -> Result<Receipt> {
-    receive_titles_keeping(archive, resolve, state_root, VersionKind::Previous)
+    let keep = VersionKind::Previous;
+    receive_titles_checked(archive, resolve, state_root, keep, &mut |_| Ok(()))
 }
 
-/// Like [`receive_titles`], but keeps the replaced saves as `keep`.
-pub fn receive_titles_keeping(
+/// Like [`receive_titles`], but keeps the replaced saves as `keep`, and only
+/// replaces them if `check` accepts each one.
+pub fn receive_titles_checked(
     archive: &mut Archive,
     resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
     state_root: &Path,
     keep: VersionKind,
+    check: Check,
 ) -> Result<Receipt> {
-    receive_titles_with_hook(archive, resolve, state_root, keep, &mut |_| Ok(()))
+    receive(archive, resolve, state_root, keep, check, &mut |_| Ok(()))
 }
 
 #[doc(hidden)]
@@ -510,6 +533,17 @@ pub fn receive_titles_with_hook(
     resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
     state_root: &Path,
     keep: VersionKind,
+    hook: Hook,
+) -> Result<Receipt> {
+    receive(archive, resolve, state_root, keep, &mut |_| Ok(()), hook)
+}
+
+fn receive(
+    archive: &mut Archive,
+    resolve: &mut dyn FnMut(&Title) -> Option<PathBuf>,
+    state_root: &Path,
+    keep: VersionKind,
+    check: Check,
     hook: Hook,
 ) -> Result<Receipt> {
     let titles = archive.manifest().titles.clone();
@@ -575,7 +609,7 @@ pub fn receive_titles_with_hook(
         conflicts: Vec::new(),
     };
     tx.record(State::Staging).transaction("write journal")?;
-    if let Err(e) = tx.run(archive, &titles, hook) {
+    if let Err(e) = tx.run(archive, &titles, check, hook) {
         return Err(match tx.roll_back() {
             Ok(()) => e,
             Err(rollback) => Error::RollbackPending(format!("{e}; {rollback}")),
@@ -591,6 +625,15 @@ pub fn receive_titles_with_hook(
 /// Finishes or undoes interrupted restores. Run it when the application starts
 /// and before each transfer. Repeating it is harmless.
 pub fn recover(state_root: &Path) -> Result<Vec<Recovery>> {
+    recover_if(state_root, &mut |_| true)
+}
+
+/// Like [`recover`], but only for the restores whose save folders `allowed`
+/// accepts.
+pub fn recover_if(
+    state_root: &Path,
+    allowed: &mut dyn FnMut(&[PathBuf]) -> bool,
+) -> Result<Vec<Recovery>> {
     if !fsutil::exists(state_root).transaction("read state folder")? {
         return Ok(Vec::new());
     }
@@ -612,7 +655,9 @@ pub fn recover(state_root: &Path) -> Result<Vec<Recovery>> {
                     .iter()
                     .filter_map(|p| p.destination.parent())
                     .find(|p| !fsutil::is_real_dir(p).unwrap_or(false));
-                if let Some(p) = missing {
+                if !allowed(&destinations) {
+                    RecoveryOutcome::Postponed
+                } else if let Some(p) = missing {
                     RecoveryOutcome::Pending(format!("{} is not available", p.display()))
                 } else {
                     match lock_destinations(&journal.placements) {

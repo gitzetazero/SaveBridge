@@ -185,8 +185,9 @@ fn new_pairing_replaces_the_old_pc() {
     s.pair(&new, &code).unwrap();
     assert!(s.connect_as(&s.pc).is_err());
     assert!(s.connect_as(&new).is_ok());
-    s.served.agent().forget_peer();
+    s.served.agent().forget_peer().unwrap();
     assert!(s.connect_as(&new).is_err());
+    assert_eq!(s.switch.saved_peer(), None);
 }
 
 #[test]
@@ -347,6 +348,45 @@ fn game_opened_while_sending_is_not_replaced() {
     s.switch.set_open(GAME.title, true);
     assert_eq!(ask(&mut c, Request::Commit), refused(Refusal::GameOpen));
     assert_eq!(s.fingerprint(), before);
+}
+
+#[test]
+fn game_opened_while_checking_is_not_replaced() {
+    let s = setup();
+    let before = s.fingerprint();
+    s.switch.after_listing(0, |c| c.set_open(GAME.title, true));
+    let r = replace(&mut s.connect(), before, &[("a", b"new")]);
+    assert_eq!(r, refused(Refusal::GameOpen));
+    assert_eq!(s.fingerprint(), before);
+}
+
+#[test]
+fn saving_after_the_replace_is_noticed() {
+    let s = setup();
+    s.switch.after_listing(1, |c| c.play(&GAME, "a", b"later"));
+    let mut c = s.connect();
+    let Response::Replaced { commit, .. } = replace(&mut c, s.fingerprint(), &[("a", b"new")])
+    else {
+        panic!()
+    };
+    let Response::Saves(saves) = ask(&mut c, Request::List) else {
+        panic!()
+    };
+    assert_ne!(saves[0].commit, commit);
+}
+
+#[test]
+fn local_files_do_not_change_the_result() {
+    let s = setup();
+    s.switch
+        .add_save(GAME, &[("a", b"old"), (".nx_save_meta.bin", b"m")]);
+    let before = listing(&[("a", b"old")]).fingerprint();
+    let r = replace(&mut s.connect(), before, &[("a", b"new")]);
+    let Response::Replaced { fingerprint, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(Some(fingerprint), listing(&[("a", b"new")]).fingerprint());
+    assert_eq!(s.switch.files(&GAME)[".nx_save_meta.bin"], b"m");
 }
 
 #[test]

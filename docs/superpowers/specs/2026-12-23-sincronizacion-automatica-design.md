@@ -166,8 +166,8 @@ conflicto no se borran solas. Recuperar una versión es elegirla en una lista.
   adivinar a partir del tráfico grabado.
 - Después, cada aparato recuerda la clave pública del otro y rechaza a los demás.
 - **Cifrado:** protocolo Noise con la biblioteca [`snow`](https://github.com/mcginty/snow). Está
-  escrita en Rust, su documentación indica que funciona sin sistema operativo y ha pasado una
-  auditoría externa. No se inventa criptografía propia.
+  escrita en Rust y su documentación indica que funciona sin sistema operativo. No ha recibido
+  ninguna auditoría formal, y hay que decirlo. No se inventa criptografía propia.
 - La clave del PC se protege con la cuenta de Windows. La de la consola queda en la tarjeta SD, y
   quien tenga la tarjeta podría copiarla. Hay que decirlo.
 - El protocolo antiguo sin cifrar no se incluye en la versión publicada.
