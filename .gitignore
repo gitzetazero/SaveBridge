@@ -30,3 +30,6 @@ desktop/build/
 desktop/dist/
 build/
 dist/
+
+# Rust build output
+target/

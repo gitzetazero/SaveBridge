@@ -14,10 +14,18 @@ Last reviewed: 2026-12-20 (updated after Phase 1 desktop work). “Unverified”
 | Atmosphère pre-launch gate | No hook/patch in baseline | Unsupported by baseline; investigate exact versions/hashes before any claim |
 | Ryujinx / Ryubing | No adapters in baseline; SESS is a research lead only | Unverified |
 | Yuzu / Suyu / Sudachi / Citron / Eden | No adapters in baseline | Unverified individually; do not assume common paths |
-| Fritchii / Lichii | No adapters or verified save metadata in baseline | Unverified, including Switch 2 title identity/layout |
-| Ounce2NX runtime saves | No mapping or tests in baseline | Unverified; validate title IDs, owner/profile and save compatibility on hardware |
+| Fritchii | One portable Windows install of v6.5 inspected on 2026-12-23. Saves are plain files in `user/nand/user/save/0000000000000000/<profile id>/<title id>/`, with an emulator file `.yuzu_save_size` | Layout seen on one install; no adapter |
+| Lichii | No adapters or verified save metadata in baseline | Unverified |
+| Ounce2NX runtime saves | Its README and usage, GUI and FAQ pages do not say which title ID a converted game uses or whether its saves match other platforms (read 2026-12-23). The tested console used `0100289584648000` for Pokopia, and Fritchii `0400A3A01EE4C000` | Unverified; validate title IDs, owner/profile and save compatibility on hardware |
 | Windows 11 startup/tray/service | No agent implementation | Not implemented |
 | Linux | README includes a packaging recipe, but source includes platform-specific behavior | Build/runtime unverified; future core portability is a design goal only |
+
+## Tested save transfers
+
+| Game | From | To | Result |
+|---|---|---|---|
+| Pokémon Pokopia | Switch 1 running the game through Ounce2NX, exported with JKSV | Fritchii v6.5 on Windows | Loaded with the console's progress on 2026-12-23, reported by the tester. Saving afterwards was not tested. Game versions were not recorded |
+| Pokémon Pokopia | Fritchii v6.5 on Windows, packed as a plain ZIP | The same Switch 1, restored with JKSV | Loaded on 2026-12-23, reported by the tester. The SaveBridge Switch app and network transfer were not involved |
 
 ## Support policy
 

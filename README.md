@@ -15,6 +15,7 @@ the save before committing it.
 |---|---|
 | Desktop receiver core (Python) | Implemented, automated tests pass |
 | Desktop sender archive with SHA-256 manifest | Implemented, automated tests pass |
+| Rust transfer core | Implemented, automated tests pass; not connected to a UI yet |
 | Desktop UI | Not yet exercised manually |
 | Switch to PC | Not working: the Switch app does not produce a manifest yet |
 | PC to Switch | Unsafe: the existing Switch app deletes the save before copying |
@@ -24,6 +25,8 @@ The transport is unauthenticated, unencrypted TCP on port 8080. Use it only on a
 network.
 
 ## Known data-safety issues
+
+These affect the Python desktop app. The [Rust core](docs/RUST-CORE.md) fixes them.
 
 - If the app is interrupted during a commit and the game is played before recovery runs,
   recovery can discard the newer progress.
@@ -35,15 +38,14 @@ network.
 
 ## Direction
 
-The Python code is the behavioural reference for a Rust implementation. See the
-[roadmap](docs/ROADMAP.md), [protocol](docs/PROTOCOL.md), [security notes](docs/SECURITY.md)
+SaveBridge is moving to Rust, and the Rust core will replace the Python code. See the
+[Rust core](docs/RUST-CORE.md), [roadmap](docs/ROADMAP.md), [protocol](docs/PROTOCOL.md), [security notes](docs/SECURITY.md)
 and [Rust migration notes](docs/RUST-MIGRATION.md).
 
 ## Tests
 
-The core tests use only the Python standard library:
-
 ```sh
+cargo test
 python -m unittest discover -s tests -t .
 ```
 

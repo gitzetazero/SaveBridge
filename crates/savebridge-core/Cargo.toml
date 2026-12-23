@@ -1,0 +1,16 @@
+[package]
+name = "savebridge-core"
+version = "0.1.0"
+edition = "2024"
+description = "Safe save-data transfer core for SaveBridge"
+license = "MIT"
+repository = "https://github.com/gitzetazero/SaveBridge"
+publish = false
+
+[dependencies]
+flate2 = "1.1.11"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+time = { version = "0.3.55", features = ["formatting"] }
+unicode-normalization = "0.1.26"

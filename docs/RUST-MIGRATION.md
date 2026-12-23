@@ -1,6 +1,7 @@
 # Rust migration evaluation (Phase 1)
 
-Status: evaluation only, 2026-12-20. Phase 1 does **not** rewrite the application in Rust and
+Status: historical evaluation, 2026-12-20. The implemented core is described in
+`docs/RUST-CORE.md`. Phase 1 does **not** rewrite the application in Rust and
 does not start Phase 2. The working implementation remains Python:
 `transfer_engine.py` (engine) and `desktop/transfer_core.py` + `desktop/main.py` (desktop).
 This document assesses how Phase 2's Rust core should be shaped so the safety invariants
