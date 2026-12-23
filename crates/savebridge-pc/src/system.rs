@@ -187,3 +187,25 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
         }
     }
 }
+
+const NOTICES: &str = r"Software\Classes\AppUserModelId\SaveBridge";
+
+/// Lets this program show notices under its own name.
+pub fn register_notices() -> io::Result<()> {
+    HKCU.create_subkey(NOTICES)?
+        .0
+        .set_value("DisplayName", &NAME)
+}
+
+/// Shows a Windows notice. Calls `open` if the user clicks it.
+pub fn notify(text: &str, open: impl Fn() + Send + 'static) {
+    // A notice that cannot be shown is not worth an error.
+    let _ = tauri_winrt_notification::Toast::new(NAME)
+        .title(NAME)
+        .text1(text)
+        .on_activated(move |_| {
+            open();
+            Ok(())
+        })
+        .show();
+}
