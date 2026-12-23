@@ -11,7 +11,6 @@ pub mod history;
 pub mod manifest;
 mod paths;
 pub mod transaction;
-pub mod transport;
 mod zipfile;
 
 pub use archive::{Archive, Inventory, SourceTitle, build_archive, inventory};
@@ -22,4 +21,3 @@ pub use paths::check_paths;
 pub use transaction::{
     Event, Receipt, Recovery, RecoveryOutcome, receive_titles, receive_titles_keeping, recover,
 };
-pub use transport::{ArchiveServer, ReceiveOptions, download_archive, receive_from_host};

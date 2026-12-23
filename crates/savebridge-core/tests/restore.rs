@@ -527,3 +527,12 @@ fn journals_without_a_kind_still_recover() {
     s.recover_one();
     assert_eq!(s.versions(VersionKind::Previous), [old()]);
 }
+
+#[test]
+fn a_title_without_a_folder_is_reported() {
+    let s = setup();
+    let mut a = open(&s.t.0, &new_archive()).unwrap();
+    let r = savebridge_core::receive_titles(&mut a, &mut |_| None, &s.state);
+    assert!(matches!(r, Err(Error::MissingMapping(id)) if id == TID));
+    assert_eq!(read_tree(&s.dest), old());
+}

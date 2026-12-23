@@ -13,8 +13,6 @@ pub enum Error {
     /// The restore failed and the previous save could not be put back yet.
     /// It is still on disk, and recovery will retry.
     RollbackPending(String),
-    /// The download failed.
-    Transport(String),
     /// No destination is configured for this title ID.
     MissingMapping(String),
 }
@@ -31,7 +29,6 @@ impl fmt::Display for Error {
                     "restore failed and the previous save is not back in place yet: {m}"
                 )
             }
-            Error::Transport(m) => write!(f, "transfer failed: {m}"),
             Error::MissingMapping(t) => write!(f, "no save folder configured for title {t}"),
         }
     }
@@ -42,7 +39,6 @@ impl std::error::Error for Error {}
 pub(crate) trait Context<T> {
     fn archive(self, what: &str) -> Result<T>;
     fn transaction(self, what: &str) -> Result<T>;
-    fn transport(self, what: &str) -> Result<T>;
 }
 
 impl<T> Context<T> for io::Result<T> {
@@ -51,8 +47,5 @@ impl<T> Context<T> for io::Result<T> {
     }
     fn transaction(self, what: &str) -> Result<T> {
         self.map_err(|e| Error::Transaction(format!("{what}: {e}")))
-    }
-    fn transport(self, what: &str) -> Result<T> {
-        self.map_err(|e| Error::Transport(format!("{what}: {e}")))
     }
 }
