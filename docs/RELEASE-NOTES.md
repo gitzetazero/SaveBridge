@@ -14,7 +14,8 @@ that the pairing code is wrong. Your link, games and earlier versions stay.
 
 - Turn on any game from the PC, with its name and picture. Only Pokémon Pokopia with Fritchii has been
   checked; the others say *Not checked*.
-- Eden, also at the same time as Fritchii.
+- Eden, also at the same time as Fritchii. **Copying from Eden to the console has not been tried yet.**
+  From the console to Eden worked with one game. Back up the console's save with JKSV first.
 - Only the saves that changed are read, and each game waits only for its own emulator.
 - A cut at the end of a copy no longer causes a needless question.
 
@@ -23,7 +24,8 @@ que el código no es correcto. Se conservan la vinculación, los juegos y las ve
 
 - Activa cualquier juego desde el PC, con su nombre y su icono. Solo está comprobado Pokémon Pokopia
   con Fritchii; en los demás pone «Sin comprobar».
-- Eden, también a la vez que Fritchii.
+- Eden, también a la vez que Fritchii. **Copiar de Eden a la consola está sin probar.** De la consola a
+  Eden funcionó con un juego. Antes, haz una copia de la partida de la consola con JKSV.
 - Solo se leen las partidas que han cambiado, y cada juego espera solo a su emulador.
 - Un corte al final de una copia ya no provoca una pregunta innecesaria.
 
