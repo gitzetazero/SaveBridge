@@ -5,8 +5,11 @@ mod common;
 use std::{net::TcpStream, path::PathBuf, time::Duration};
 
 use common::*;
-use savebridge_link::{Channel, Identity, Key, Mode, Request, Response, Session, Told, VERSION};
-use savebridge_sync::{Client, Engine, GAMES, Link, Outcome, Side, Wait, pair, random};
+use savebridge_console::{Known, Salts};
+use savebridge_link::{
+    Channel, Identity, Key, Mode, Request, Response, SaveId, Session, Told, VERSION,
+};
+use savebridge_sync::{Client, Engine, Link, Outcome, Side, Wait, pair, random};
 
 struct Setup {
     sim: Sim,
@@ -61,12 +64,12 @@ impl Setup {
     fn try_sync(&self) -> Option<Outcome> {
         let (running, _) = start(&self.sim, "Switch");
         let link = Link {
-            game: &GAMES[0],
+            title: GAME.title,
             user: GAME.user,
             pc_folder: self.pc_folder(),
         };
         let data = self.t.0.join("data");
-        let mut engine = Engine::new(data, vec![link], Box::new(|| false)).unwrap();
+        let mut engine = Engine::new(data, vec![link], Box::new(|_| false)).unwrap();
         let mut client = Client::connect(running.addr, &self.pc, &self.key, "PC").ok()?;
         let mut report = engine.sync(&mut client);
         drop(client);
@@ -130,18 +133,19 @@ fn files_of_the_console_stay_there() {
 
 #[test]
 fn a_power_cut_while_receiving_leaves_a_whole_save() {
-    cut_at_every_moment(true);
+    in_parts(|first| cut_at_every_moment(true, first));
 }
 
 #[test]
 fn a_power_cut_while_sending_leaves_a_whole_save() {
-    cut_at_every_moment(false);
+    in_parts(|first| cut_at_every_moment(false, first));
 }
 
-fn cut_at_every_moment(to_switch: bool) {
+/// One of every `PARTS` moments, from `first`.
+fn cut_at_every_moment(to_switch: bool, first: usize) {
     {
         let mut cuts = 0;
-        for n in 0.. {
+        for n in (first..).step_by(PARTS) {
             let s = setup();
             if to_switch {
                 s.play_pc(1)
@@ -168,14 +172,35 @@ fn cut_at_every_moment(to_switch: bool) {
             );
             assert!(s.switch_has(1) && s.pc_has(1), "cut {n}");
         }
-        assert!(cuts > 20, "{cuts}");
+        assert!(cuts > 7, "{cuts}");
     }
 }
 
 #[test]
-fn a_game_that_opens_meanwhile_soon_gets_its_save() {
-    for to_switch in [true, false] {
-        for n in 0.. {
+fn a_game_that_opens_while_receiving_soon_gets_its_save() {
+    in_parts(|first| opens_at_every_moment(true, first));
+}
+
+#[test]
+fn a_game_that_opens_while_sending_soon_gets_its_save() {
+    in_parts(|first| opens_at_every_moment(false, first));
+}
+
+/// Runs the parts of a long test at the same time.
+fn in_parts(part: fn(usize)) {
+    std::thread::scope(|s| {
+        for first in 0..PARTS {
+            s.spawn(move || part(first));
+        }
+    });
+}
+
+const PARTS: usize = 3;
+
+/// One of every `PARTS` moments, from `first`.
+fn opens_at_every_moment(to_switch: bool, first: usize) {
+    {
+        for n in (first..).step_by(PARTS) {
             let s = setup();
             if to_switch {
                 s.play_pc(1);
@@ -197,7 +222,11 @@ fn a_game_that_opens_meanwhile_soon_gets_its_save() {
 
 #[test]
 fn a_game_that_opens_meanwhile_keeps_its_save() {
-    for n in 0.. {
+    in_parts(keeps_at_every_moment);
+}
+
+fn keeps_at_every_moment(first: usize) {
+    for n in (first..).step_by(PARTS) {
         let s = setup();
         s.play_pc(1);
         s.sim.restart();
@@ -259,6 +288,20 @@ fn a_full_card_changes_nothing() {
     assert_eq!(s.sync(), Outcome::Moved { to: Side::Switch });
 }
 
+/// When the estimate of what fits was too good.
+#[test]
+fn a_save_that_does_not_fit_after_all_changes_nothing() {
+    let s = setup();
+    s.play_pc(1);
+    s.sim.inner().journal = Some(100_000);
+    let end = s.sync();
+    assert!(matches!(end, Outcome::Failed(_)), "{end:?}");
+    assert!(s.switch_has(0) && s.pc_has(1));
+    assert!(!s.sim.is_mounted());
+    s.sim.inner().journal = None;
+    assert_eq!(s.sync(), Outcome::Moved { to: Side::Switch });
+}
+
 #[test]
 fn the_screen_learns_what_happened() {
     let s = setup();
@@ -292,14 +335,14 @@ fn only_what_the_pc_just_said_is_current() {
 
     // The same agent, and the save changes. The PC looks but says nothing.
     let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
-    client.saves().unwrap();
+    client.saves(&[GAME]).unwrap();
     client.tell(&GAME, Told::InSync).unwrap();
     assert!(s.sim.board().games[0].current);
     s.play_switch(3);
-    client.saves().unwrap();
+    client.saves(&[GAME]).unwrap();
     assert!(!s.sim.board().games[0].current, "the save is another one");
     client.tell(&GAME, Told::InSync).unwrap();
-    client.saves().unwrap();
+    client.saves(&[GAME]).unwrap();
     drop(client);
     drop(running.agent.lock().unwrap());
     assert!(!s.sim.board().games[0].current, "it left without an answer");
@@ -328,7 +371,7 @@ fn received_saves_are_counted() {
     let (running, _) = start(&s.sim, "Switch");
     let received = || running.agent.lock().unwrap().console().take_received();
     let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
-    client.saves().unwrap();
+    client.saves(&[GAME]).unwrap();
     for told in [Told::Received, Told::InSync, Told::Sent, Told::Received] {
         client.tell(&GAME, told).unwrap();
     }
@@ -349,5 +392,103 @@ fn a_game_that_is_off_is_not_shared() {
     drop(agent);
     let (running, _) = start(&s.sim, "Switch");
     let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
-    assert_eq!(client.saves().unwrap(), []);
+    let saves = client.saves(&[GAME]).unwrap();
+    assert_eq!((saves.saves, saves.off), (vec![], vec![GAME.title]));
+}
+
+const OTHER: SaveId = SaveId {
+    title: 0x0100_0000_0000_2000,
+    user: [2; 16],
+};
+
+fn games(s: &Setup) -> Vec<(SaveId, Told)> {
+    let known = s.sim.board().games;
+    known.iter().map(|k| (k.id, k.told)).collect()
+}
+
+#[test]
+fn the_home_has_the_games_that_the_pc_keeps_in_sync() {
+    let s = setup();
+    let (running, _) = start(&s.sim, "Switch");
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves(&[GAME, OTHER]).unwrap();
+    let both = [(OTHER, Told::Unknown), (GAME, Told::InSync)];
+    assert_eq!(games(&s), both);
+    // The PC says it every few seconds, and the card does not have to know.
+    let card = |s: &Setup| s.sim.inner().card["/config/SaveBridge/games"].clone();
+    let before = (card(&s), s.sim.inner().operations);
+    client.saves(&[GAME, OTHER]).unwrap();
+    assert_eq!(
+        (card(&s), s.sim.inner().operations - before.1),
+        (before.0, 1)
+    );
+    drop(client);
+    drop(running.agent.lock().unwrap());
+
+    let (running, _) = start(&s.sim, "Switch");
+    assert_eq!(games(&s), both);
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves(&[OTHER]).unwrap();
+    assert_eq!(games(&s), both[..1]);
+}
+
+#[test]
+fn only_the_closed_game_is_outdated() {
+    let s = setup();
+    s.sim.set_save_of(OTHER, &[("x", b"x")]);
+    let (running, _) = start(&s.sim, "Switch");
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves(&[GAME, OTHER]).unwrap();
+    for id in [GAME, OTHER] {
+        client.tell(&id, Told::InSync).unwrap();
+    }
+    // Looking at one of them says nothing about the other one.
+    client.stands(&OTHER).unwrap();
+    drop(client);
+    let mut agent = running.agent.lock().unwrap();
+    let current = |s: &Setup| {
+        let known = s.sim.board().games;
+        known.iter().map(|k: &Known| k.current).collect::<Vec<_>>()
+    };
+    assert_eq!(current(&s), [true, true]);
+    agent.console().outdate(GAME.title);
+    assert_eq!(current(&s), [true, false]);
+}
+
+#[test]
+fn only_the_closed_game_gets_another_number() {
+    let mut salts = Salts::new(100);
+    assert_eq!((salts.mix(1, 5), salts.mix(2, 5)), (105, 105));
+    salts.renew(1, 200);
+    salts.renew(1, u64::MAX);
+    assert_eq!((salts.mix(1, 5), salts.mix(2, 5)), (4, 105));
+}
+
+/// What the console says that it received last.
+fn token(s: &Setup) -> Option<[u8; 16]> {
+    let (running, _) = start(&s.sim, "Switch");
+    let mut client = Client::connect(running.addr, &s.pc, &s.key, "PC").unwrap();
+    client.saves(&[GAME]).unwrap().saves[0].received
+}
+
+#[test]
+fn a_received_save_is_remembered_after_a_restart() {
+    let s = setup();
+    assert_eq!(token(&s), None);
+    s.play_pc(1);
+    s.sync();
+    let first = token(&s).unwrap();
+    s.play_pc(2);
+    s.sim.inner().room = Some(100_000);
+    s.sync();
+    s.sim.inner().room = None;
+    assert_eq!(token(&s), Some(first), "nothing arrived");
+    s.sync();
+    assert_ne!(token(&s), Some(first));
+
+    let (running, _) = start(&s.sim, "Switch");
+    running.agent.lock().unwrap().forget_peer().unwrap();
+    let mut agent = running.agent.lock().unwrap();
+    let saves = savebridge_link::Console::saves(agent.console(), None).unwrap();
+    assert_eq!(saves[0].received, None, "another PC did not send it");
 }

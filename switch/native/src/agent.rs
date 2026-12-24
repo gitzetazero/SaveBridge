@@ -42,6 +42,7 @@ pub static BOARD: Shared<Board> = Shared::new(Board {
     games: Vec::new(),
     progress: None,
     seen_ms: None,
+    outdated: false,
 });
 
 pub static DESK: Shared<Desk> = Shared::new(Desk {
@@ -67,14 +68,13 @@ fn new(name: String) -> Option<SbAgent> {
     let identity = Identity::from_private(config.identity).ok()?;
     let public = *identity.public();
     let peer = config.peer.as_ref().map(|p| p.key);
-    let enabled = config.enabled();
     let (disabled, notices) = (config.disabled.clone(), config.notices);
     DESK.with(|d| {
-        (d.disabled, d.notices) = (disabled, notices);
+        (d.disabled, d.notices) = (disabled.clone(), notices);
         d.damaged = loaded == Loaded::Damaged;
     });
     let store = Store::new(sys, config);
-    let agent = Agent::new(store, identity, name, peer, enabled, random);
+    let agent = Agent::new(store, identity, name, peer, disabled, random);
     Some(SbAgent {
         agent,
         public,
@@ -99,8 +99,8 @@ impl SbAgent {
                         c.disabled.push(title);
                     }
                 })?;
-                let enabled = self.agent.console().config().enabled();
-                self.agent.set_enabled(enabled);
+                let disabled = self.agent.console().config().disabled.clone();
+                self.agent.set_disabled(disabled);
             }
             Order::SetNotices(on) => self.agent.console().configure(|c| c.notices = on)?,
         }
@@ -121,8 +121,8 @@ impl SbAgent {
         let console = self.agent.console();
         let before = console.platform().open;
         let open = console.platform().watch();
-        if before.is_some() && before != open {
-            console.outdate();
+        if let Some(closed) = before.filter(|_| before != open) {
+            console.outdate(closed);
         }
         let config = self.agent.console().config();
         let (disabled, notices) = (config.disabled.clone(), config.notices);
@@ -230,5 +230,6 @@ pub unsafe extern "C" fn sb_agent_received(a: *mut SbAgent) -> u32 {
 /// `a` comes from `sb_agent_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_agent_seen(_: *const SbAgent, since_ms: u64) -> bool {
-    BOARD.with(|b| b.seen_ms.is_some_and(|at| at >= since_ms))
+    // One with another version is there too, although it is no use.
+    BOARD.with(|b| b.outdated || b.seen_ms.is_some_and(|at| at >= since_ms))
 }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use common::*;
 use savebridge_core::history::VersionKind;
 use savebridge_link::{Identity, fake::ReplaceFault};
-use savebridge_sync::{Choice, Engine, GAMES, Link, Outcome, Side, pair, random};
+use savebridge_sync::{Choice, Engine, Link, Outcome, Side, pair, random};
 
 struct Setup {
     t: Temp,
@@ -56,11 +56,11 @@ impl Setup {
 
     fn engine(&self) -> Engine {
         let link = Link {
-            game: &GAMES[0],
+            title: GAME.title,
             user: GAME.user,
             pc_folder: self.pc_folder(),
         };
-        Engine::new(self.t.0.join("data"), vec![link], Box::new(|| false)).unwrap()
+        Engine::new(self.t.0.join("data"), vec![link], Box::new(|_| false)).unwrap()
     }
 
     /// Synchronizes without cuts.
@@ -251,7 +251,11 @@ fn cut_after_every_record_keeping_the_console_save() {
 #[test]
 fn console_stops_before_and_after_commit() {
     for case in CASES.iter().filter(|c| c.replaced == Side::Switch) {
-        for fault in [ReplaceFault::BeforeCommit, ReplaceFault::AfterCommit] {
+        for fault in [
+            ReplaceFault::BeforeCommit,
+            ReplaceFault::AfterCommit,
+            ReplaceFault::BeforeNoting,
+        ] {
             let s = Setup::new();
             (case.prepare)(&s);
             s.console.switch.fail_replace(fault);

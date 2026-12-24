@@ -69,7 +69,7 @@ fn model(on: u64, off: u64) -> Model {
         now: Some(moment(2026, 12, 23)),
         address: Some("192.0.2.10".into()),
         problem: None,
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
     }
 }
 
@@ -349,6 +349,24 @@ fn everything_can_be_reached_by_touch_with_many_games() {
     app.find("2/4");
     app.press(Tap(1192, 322));
     app.find("1/4");
+}
+
+#[test]
+fn games_are_turned_on_from_the_pc() {
+    for games in [0, 40] {
+        let mut app = App::new(model(games, 0));
+        app.go(&[Down, Up]);
+        app.go(&vec![Right; games as usize]);
+        assert!(app.says("Se eligen en SaveBridge, en el PC"));
+        app.press(A);
+        assert!(app.says("Los juegos se activan en el PC"));
+        assert_eq!(app.press(A), None);
+    }
+    // One that was turned off here can come back from here.
+    let mut app = App::new(model(1, 1));
+    app.go(&[Down, Up, Right, A]);
+    assert!(app.says("Desactivados en esta consola"));
+    assert_eq!(app.press(A), set(2, true));
 }
 
 #[test]

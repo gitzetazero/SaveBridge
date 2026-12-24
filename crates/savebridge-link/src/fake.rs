@@ -12,7 +12,8 @@ use std::{
 };
 
 use crate::{
-    Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo, Told, message::is_local,
+    Agent, Console, FileMeta, Key, Listing, Refusal, SaveId, SaveInfo, Token, Told, User,
+    message::is_local,
 };
 
 const MB: u64 = 1 << 20;
@@ -23,6 +24,8 @@ pub enum ReplaceFault {
     BeforeCommit,
     /// The save is replaced, but the console stops before saying so.
     AfterCommit,
+    /// It also stops before remembering which one it was.
+    BeforeNoting,
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -33,10 +36,17 @@ struct Save {
     files: Files,
     dirs: Vec<String>,
     commit: u64,
+    received: Option<Token>,
 }
 
 #[derive(Default)]
 struct Inner {
+    users: Vec<User>,
+    games: BTreeMap<u64, (String, Vec<u8>)>,
+    /// Capacity and journal, if they are not the usual ones.
+    limits: BTreeMap<SaveId, (u64, u64)>,
+    active: Vec<SaveId>,
+    outdated: bool,
     now_ms: u64,
     peer: Option<Key>,
     saves: BTreeMap<SaveId, Save>,
@@ -58,21 +68,24 @@ impl Inner {
     fn commit(&mut self, id: SaveId, files: Files, dirs: Vec<String>) {
         self.commits += 1;
         let commit = self.commits;
+        let received = self.saves.get(&id).and_then(|s| s.received);
         self.saves.insert(
             id,
             Save {
                 files,
                 dirs,
                 commit,
+                received,
             },
         );
     }
 
     fn play(&mut self, id: SaveId, path: &str, data: &[u8]) {
-        let old = self.saves.remove(&id).unwrap_or_default();
-        let mut files = old.files;
+        let old = self.saves.get(&id);
+        let (mut files, dirs) =
+            old.map_or_else(Default::default, |s| (s.files.clone(), s.dirs.clone()));
         files.insert(path.to_string(), data.to_vec());
-        self.commit(id, files, old.dirs);
+        self.commit(id, files, dirs);
     }
 
     fn save(&self, id: &SaveId) -> Result<&Save, Refusal> {
@@ -99,6 +112,40 @@ impl FakeSwitch {
             .map(|(p, d)| (p.to_string(), d.to_vec()))
             .collect();
         self.inner().commit(id, files, Vec::new());
+    }
+
+    pub fn name_user(&self, id: [u8; 16], name: &str) {
+        let name = name.into();
+        self.inner().users.push(User { id, name });
+    }
+
+    pub fn name_game(&self, title: u64, name: &str, icon: &[u8]) {
+        let game = (name.into(), icon.to_vec());
+        self.inner().games.insert(title, game);
+    }
+
+    pub fn set_limits(&self, id: SaveId, capacity: u64, journal: u64) {
+        self.inner().limits.insert(id, (capacity, journal));
+    }
+
+    /// What the PC said that it keeps in sync.
+    pub fn active(&self) -> Vec<SaveId> {
+        self.inner().active.clone()
+    }
+
+    pub fn outdated(&self) -> bool {
+        self.inner().outdated
+    }
+
+    /// New commit numbers for the same saves, as when the agent restarts.
+    pub fn restart(&self) {
+        let mut inner = self.inner();
+        let mut last = inner.commits;
+        for s in inner.saves.values_mut() {
+            last += 1;
+            s.commit = last;
+        }
+        inner.commits = last;
     }
 
     pub fn add_dir(&self, id: &SaveId, path: &str) {
@@ -194,14 +241,39 @@ impl Console for FakeSwitch {
         Ok(())
     }
 
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal> {
-        let info = |(id, s): (&SaveId, &Save)| SaveInfo {
-            id: *id,
-            commit: s.commit,
-            capacity: 64 * MB,
-            journal: 32 * MB,
+    fn active(&mut self, saves: &[SaveId]) {
+        self.inner().active = saves.to_vec();
+    }
+
+    fn outdated(&mut self, outdated: bool) {
+        self.inner().outdated = outdated;
+    }
+
+    fn users(&mut self) -> Result<Vec<User>, Refusal> {
+        Ok(self.inner().users.clone())
+    }
+
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), Refusal> {
+        Ok(self.inner().games.get(&title).cloned().unwrap_or_default())
+    }
+
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, Refusal> {
+        let inner = self.inner();
+        let wanted = inner
+            .saves
+            .iter()
+            .filter(|(id, _)| titles.is_none_or(|t| t.contains(&id.title)));
+        let info = |(id, s): (&SaveId, &Save)| {
+            let (capacity, journal) = *inner.limits.get(id).unwrap_or(&(64 * MB, 32 * MB));
+            SaveInfo {
+                id: *id,
+                commit: s.commit,
+                capacity,
+                journal,
+                received: s.received,
+            }
         };
-        Ok(self.inner().saves.iter().map(info).collect())
+        Ok(wanted.map(info).collect())
     }
 
     fn game_open(&mut self, title: u64) -> Result<bool, Refusal> {
@@ -270,7 +342,7 @@ impl Console for FakeSwitch {
         Ok(list(&self.inner().staged, &[]))
     }
 
-    fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal> {
+    fn replace(&mut self, id: &SaveId, new: &Listing, token: &Token) -> Result<(), Refusal> {
         let mut inner = self.inner();
         let fault = inner.replace_fault.take();
         if fault == Some(ReplaceFault::BeforeCommit) {
@@ -280,6 +352,9 @@ impl Console for FakeSwitch {
         let old = inner.save(id)?.files.iter().filter(|(p, _)| is_local(p));
         files.extend(old.map(|(p, d)| (p.clone(), d.clone())));
         inner.commit(*id, files, new.dirs.clone());
+        if fault != Some(ReplaceFault::BeforeNoting) {
+            inner.saves.get_mut(id).unwrap().received = Some(*token);
+        }
         match fault {
             Some(_) => Err(Refusal::Storage(2)),
             None => Ok(()),

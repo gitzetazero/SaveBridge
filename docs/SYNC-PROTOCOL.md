@@ -1,7 +1,7 @@
 # Sync protocol
 
-Version 1. Implemented in `savebridge-link` and `savebridge-sync`, and tested against a simulated
-console. It has not run on a real one yet.
+Version 2, used by SaveBridge 0.2. Implemented in `savebridge-link` and `savebridge-sync`, and tested
+against a simulated console. Version 1 has run on a real one; this one has not yet.
 
 The PC always starts the connection and takes every decision. The console only does what a paired PC
 asks, and refuses anything that could lose a save.
@@ -37,14 +37,19 @@ a message, `2` for file data. Messages are encoded with [postcard](https://docs.
 
 ## Messages
 
-Both sides exchange `Hello` with their version and name. Different versions end the connection.
+Both sides exchange `Hello` with their version and name. `Hello` is the same in every
+version. Different versions end the connection, and both devices stay paired.
 
 | PC sends | Console answers |
 |---|---|
-| `List` | `Saves`: each enabled save with its commit number and space |
+| `Catalog` | `Catalog`: the users, and every save of a user with its commit number and space |
+| `Game` with a title | `Game`: its name, and then its picture |
+| `List` with the games that are on | `Saves`: those saves, the last replacement of each, and the games turned off on the console |
+| `Stands` | `Stands` with the fingerprint of a save, without sending it |
 | `Read` | `Listing` with every path, size and SHA-256, then the files, then `ReadDone` |
-| `Replace` with the new listing and the fingerprint of the save it expects to replace | `Ready` |
+| `Replace` with the new listing, the fingerprint of the save it expects to replace and a random token | `Ready` |
 | The files, then `Commit` | `Replaced` with the fingerprint read back from the console |
+| `Tell` with how a game was left, for the console's screen | `Ready` |
 
 Instead of any answer, the console can send `Refused` with a reason, for example that the game is open.
 Its save is then unchanged, unless the reason is a storage error while replacing. The PC reads the save
@@ -56,7 +61,7 @@ counted or sent.
 
 Before replacing, the console checks that:
 
-1. the game is enabled and closed;
+1. the game is closed and was not turned off on the console;
 2. the received files are the announced ones, read back from storage;
 3. the current save is still the one the PC expects.
 
@@ -77,8 +82,9 @@ The PC downloads the console's save before replacing it. That copy and the repla
 [history](RUST-CORE.md#earlier-versions). A choice is valid only for the two saves the user was shown.
 
 If the connection is cut, each side has its old save or the new one, whole. The next synchronization
-finishes the work. If the console's answer is lost and the user goes on playing there, SaveBridge cannot
-tell and asks which save to use. The tests cut the connection after every record to check this.
+finishes the work. The console keeps the token of the last replacement, so the PC knows that it was
+made even if the answer is lost and the user goes on playing there. If the console could not note it,
+the PC asks which save to use. The tests cut the connection after every record to check this.
 
 ## Limits
 

@@ -10,13 +10,14 @@ use alloc::{
 use core::mem;
 
 use savebridge_link::{
-    Console, FileMeta, Key, Listing, MAX_FILES, Refusal, SaveId, SaveInfo, Told, is_local,
+    Console, FileMeta, Key, Listing, MAX_FILES, Refusal, SaveId, SaveInfo, Token, Told, User,
+    is_local,
 };
 use sha2::{Digest, Sha256};
 
 use crate::{
     Config, Known, Peer, Platform, Root,
-    config::{FOLDER, load_known, save_known},
+    config::{FOLDER, load_known, load_received, save_known, save_received},
 };
 
 const CHUNK: usize = 64 * 1024;
@@ -36,6 +37,8 @@ pub struct Board {
     pub progress: Option<(SaveId, u64, u64)>,
     /// When the PC last connected, in the clock that never goes back.
     pub seen_ms: Option<u64>,
+    /// The last PC that called has another version of SaveBridge.
+    pub outdated: bool,
 }
 
 pub struct Store<P: Platform> {
@@ -50,6 +53,7 @@ pub struct Store<P: Platform> {
     /// The PC asked about these saves and has not said how they are.
     asked: Vec<SaveId>,
     received: u32,
+    tokens: Vec<(SaveId, Token)>,
     /// Names and sizes of the files on the card. There they are only numbered,
     /// so no name is too long or forbidden.
     staged: Vec<(String, u64)>,
@@ -93,6 +97,7 @@ impl<P: Platform> Store<P> {
             games: load_known(&mut platform),
             ..Board::default()
         };
+        let tokens = load_received(&mut platform);
         platform.publish(&board);
         let mut store = Store {
             platform,
@@ -102,6 +107,7 @@ impl<P: Platform> Store<P> {
             commits: Vec::new(),
             asked: Vec::new(),
             received: 0,
+            tokens,
             staged: Vec::new(),
         };
         // From a transfer that was cut. If it fails, the next one says so.
@@ -128,8 +134,11 @@ impl<P: Platform> Store<P> {
     }
 
     /// A game closed, so the PC has to look at its save again.
-    pub fn outdate(&mut self) {
-        self.board.games.iter_mut().for_each(|k| k.current = false);
+    pub fn outdate(&mut self, title: u64) {
+        let games = self.board.games.iter_mut();
+        games
+            .filter(|k| k.id.title == title)
+            .for_each(|k| k.current = false);
         self.publish();
     }
 
@@ -296,22 +305,70 @@ impl<P: Platform> Console for Store<P> {
         // Another PC may see them in another way.
         self.board.games.clear();
         self.board.seen_ms = None;
+        self.board.outdated = false;
+        self.tokens.clear();
         let _ = save_known(&mut self.platform, &[]);
+        let _ = save_received(&mut self.platform, &[]);
         self.publish();
         Ok(())
     }
 
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal> {
-        self.board.seen_ms = Some(self.platform.now_ms());
-        let saves = self.platform.saves().map_err(refuse);
-        if let Ok(saves) = &saves {
-            let commits: Vec<_> = saves.iter().map(|s| (s.id, s.commit)).collect();
-            for k in &mut self.board.games {
-                let find = |all: &[(SaveId, u64)]| all.iter().find(|c| c.0 == k.id).map(|c| c.1);
-                k.current &= find(&commits) == find(&self.commits);
+    fn outdated(&mut self, outdated: bool) {
+        self.board.outdated = outdated;
+        if !outdated {
+            self.board.seen_ms = Some(self.platform.now_ms());
+        }
+        self.publish();
+    }
+
+    fn active(&mut self, saves: &[SaveId]) {
+        self.asked = saves.to_vec();
+        let games = &mut self.board.games;
+        let before = games.len();
+        games.retain(|k| saves.contains(&k.id));
+        let mut changed = games.len() != before;
+        let at = self.platform.time();
+        for id in saves {
+            if !games.iter().any(|k| k.id == *id) {
+                games.push(Known {
+                    id: *id,
+                    told: Told::Unknown,
+                    at,
+                    moved: None,
+                    current: false,
+                });
+                changed = true;
             }
-            self.asked = saves.iter().map(|s| s.id).collect();
-            self.commits = commits;
+        }
+        if changed {
+            games.sort_by_key(|k| k.id);
+            let _ = save_known(&mut self.platform, &self.board.games);
+        }
+    }
+
+    fn users(&mut self) -> Result<Vec<User>, Refusal> {
+        self.platform.users().map_err(refuse)
+    }
+
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), Refusal> {
+        self.platform.game(title).map_err(refuse)
+    }
+
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, Refusal> {
+        self.board.seen_ms = Some(self.platform.now_ms());
+        let mut saves = self.platform.saves(titles).map_err(refuse);
+        if let Ok(saves) = &mut saves {
+            for s in saves.iter_mut() {
+                s.received = self.tokens.iter().find(|t| t.0 == s.id).map(|t| t.1);
+            }
+            let looked = |id: &SaveId| titles.is_none_or(|t| t.contains(&id.title));
+            for k in self.board.games.iter_mut().filter(|k| looked(&k.id)) {
+                let now = saves.iter().find(|s| s.id == k.id).map(|s| s.commit);
+                let before = self.commits.iter().find(|c| c.0 == k.id).map(|c| c.1);
+                k.current &= now == before;
+            }
+            self.commits.retain(|c| !looked(&c.0));
+            self.commits.extend(saves.iter().map(|s| (s.id, s.commit)));
         }
         self.publish();
         saves
@@ -404,7 +461,7 @@ impl<P: Platform> Console for Store<P> {
         Ok(out)
     }
 
-    fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal> {
+    fn replace(&mut self, id: &SaveId, new: &Listing, token: &Token) -> Result<(), Refusal> {
         self.block = None;
         self.platform.mount(id, true).map_err(refuse)?;
         let mut done = self.fill(id.title, new).map_err(refuse);
@@ -416,6 +473,12 @@ impl<P: Platform> Console for Store<P> {
             };
         }
         self.platform.unmount();
+        if done.is_ok() {
+            self.tokens.retain(|t| t.0 != *id);
+            self.tokens.push((*id, *token));
+            // The save is already the new one, so this is not a failure.
+            let _ = save_received(&mut self.platform, &self.tokens);
+        }
         done
     }
 

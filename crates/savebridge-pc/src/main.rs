@@ -13,7 +13,7 @@ use std::{
 use eframe::egui::{self, Context, IconData, ViewportBuilder, ViewportCommand};
 use savebridge_pc::{
     demo::Demo,
-    fritchii,
+    emulator::Kind,
     instance::Instance,
     system,
     text::Lang,
@@ -34,7 +34,7 @@ enum Signal {
     Check,
     Quit,
     Worker(Event),
-    Folder(PathBuf),
+    Folder(Kind, PathBuf),
 }
 
 struct App {
@@ -141,6 +141,7 @@ impl App {
                 ctx.request_repaint();
             }
         };
+        let appdata = options.appdata.clone();
         let send = signal.clone();
         let worker = Worker::start(options, Box::new(move |e| send(Signal::Worker(e))))?;
         let send = signal.clone();
@@ -190,9 +191,9 @@ impl App {
         let mut app = App {
             lang,
             extra: Extra {
+                appdata,
                 autostart: system::autostart(),
                 demo: demo.as_ref().map(Demo::code),
-                ..Extra::default()
             },
             worker,
             view,
@@ -212,8 +213,6 @@ impl App {
     /// Takes what the worker published.
     fn refresh(&mut self) {
         self.view = self.worker.view();
-        let install = self.view.config.emulator.as_deref();
-        self.extra.profiles = install.map(fritchii::profiles).unwrap_or_default();
         let _ = self.tray.set_tooltip(Some(tooltip(self.lang, &self.view)));
         if self.view.phase == savebridge_pc::worker::Phase::Unpaired
             && let Some(demo) = &self.demo
@@ -232,19 +231,18 @@ impl App {
                 }
                 self.extra.autostart = system::autostart();
             }
-            Action::PickEmulator if !self.picking => {
+            Action::PickEmulator(kind) if !self.picking => {
                 self.picking = true;
                 let (sender, ctx) = (self.sender.clone(), ctx.clone());
-                let title = self.lang.pick("Carpeta de Fritchii", "Fritchii folder");
-                let title = title.to_string();
+                let title = self.lang.choose_folder(kind);
                 // The dialog must not stop the window.
                 std::thread::spawn(move || {
                     let folder = rfd::FileDialog::new().set_title(title).pick_folder();
-                    let _ = sender.send(Signal::Folder(folder.unwrap_or_default()));
+                    let _ = sender.send(Signal::Folder(kind, folder.unwrap_or_default()));
                     ctx.request_repaint();
                 });
             }
-            Action::PickEmulator => {}
+            Action::PickEmulator(_) => {}
         }
     }
 }
@@ -280,11 +278,11 @@ impl eframe::App for App {
                         });
                     }
                 }
-                Signal::Folder(folder) => {
+                Signal::Folder(kind, folder) => {
                     self.picking = false;
                     // Empty if the dialog was cancelled.
                     if !folder.as_os_str().is_empty() {
-                        self.worker.send(Command::SetEmulator(folder));
+                        self.worker.send(Command::SetEmulator { kind, folder });
                     }
                 }
             }

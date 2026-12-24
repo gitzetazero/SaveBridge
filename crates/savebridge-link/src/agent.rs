@@ -3,15 +3,18 @@
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec, vec::Vec};
 
 use crate::{
-    Channel, Fingerprint, Identity, Io, Key, LinkError, Listing, MAX_FILES, Mode, Refusal, Request,
-    Response, Rng, SaveId, SaveInfo, Session, Told, VERSION, new_code,
+    Channel, Fingerprint, Identity, Io, Key, LinkError, Listing, MAX_FILES, MAX_ICON, Mode,
+    Refusal, Request, Response, Rng, SaveId, SaveInfo, Session, Token, Told, User, VERSION,
+    new_code,
 };
 
 const PAIRING_MS: u64 = 120_000;
 const MAX_PATH: usize = 240;
 const BLOCK: u64 = 16 * 1024;
-/// Blocks kept free for the filesystem's own data.
-const RESERVED_BLOCKS: u64 = 64;
+/// For the tables of files and folders. The rest of the console's own data is
+/// stored apart. If it is not enough, writing fails before the commit and the
+/// save stays as it was.
+const RESERVED_BLOCKS: u64 = 4;
 
 /// What the agent needs from the console.
 pub trait Console {
@@ -19,7 +22,11 @@ pub trait Console {
     fn now_ms(&self) -> u64;
     /// Remembers the paired PC and its name across restarts, or forgets it.
     fn save_peer(&mut self, peer: Option<(&Key, &str)>) -> Result<(), Refusal>;
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, Refusal>;
+    /// The saves of these games, or all of them.
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, Refusal>;
+    fn users(&mut self) -> Result<Vec<User>, Refusal>;
+    /// Name and picture (JPEG). Both can be empty.
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), Refusal>;
     fn game_open(&mut self, title: u64) -> Result<bool, Refusal>;
     /// Reads and hashes the current save.
     fn listing(&mut self, id: &SaveId) -> Result<Listing, Refusal>;
@@ -37,7 +44,12 @@ pub trait Console {
     fn stage_listing(&mut self) -> Result<Listing, Refusal>;
     /// Replaces the whole save with the staged files in ONE commit. Keeps
     /// `.nx_save_meta.bin` and `.yuzu_save_size`. Must fail if the game is open.
-    fn replace(&mut self, id: &SaveId, new: &Listing) -> Result<(), Refusal>;
+    /// Remembers `token` once it is done, and only then.
+    fn replace(&mut self, id: &SaveId, new: &Listing, token: &Token) -> Result<(), Refusal>;
+    /// The saves that the PC keeps in sync.
+    fn active(&mut self, _saves: &[SaveId]) {}
+    /// A PC called: true if it has another version of SaveBridge.
+    fn outdated(&mut self, _outdated: bool) {}
     /// What the PC says about the last synchronization.
     fn told(&mut self, _id: &SaveId, _told: Told) {}
     /// Bytes of a save received so far.
@@ -56,19 +68,19 @@ pub struct Agent<C> {
     identity: Identity,
     name: String,
     peer: Option<Key>,
-    enabled: Vec<u64>,
+    disabled: Vec<u64>,
     rng: Rng,
     pairing: Option<Pairing>,
 }
 
 impl<C: Console> Agent<C> {
-    /// `enabled` holds the title IDs the PC may use.
+    /// `disabled` holds the title IDs that the PC may not use.
     pub fn new(
         console: C,
         identity: Identity,
         name: String,
         peer: Option<Key>,
-        enabled: Vec<u64>,
+        disabled: Vec<u64>,
         rng: Rng,
     ) -> Agent<C> {
         Agent {
@@ -76,7 +88,7 @@ impl<C: Console> Agent<C> {
             identity,
             name,
             peer,
-            enabled,
+            disabled,
             rng,
             pairing: None,
         }
@@ -103,8 +115,8 @@ impl<C: Console> Agent<C> {
         self.peer
     }
 
-    pub fn set_enabled(&mut self, titles: Vec<u64>) {
-        self.enabled = titles;
+    pub fn set_disabled(&mut self, titles: Vec<u64>) {
+        self.disabled = titles;
     }
 
     pub fn console(&mut self) -> &mut C {
@@ -180,6 +192,7 @@ impl<C: Console> Agent<C> {
         let Request::Hello { version, name } = c.recv()? else {
             return Err(LinkError::Protocol);
         };
+        self.console.outdated(version != VERSION);
         if version == VERSION {
             before(self, c.peer(), &name)?;
         }
@@ -191,7 +204,7 @@ impl<C: Console> Agent<C> {
         if version == VERSION {
             Ok(())
         } else {
-            Err(LinkError::Protocol)
+            Err(LinkError::Version(version))
         }
     }
 
@@ -200,21 +213,59 @@ impl<C: Console> Agent<C> {
         match request {
             Request::Hello { .. } => Err(LinkError::Protocol),
             Request::Commit => Err(Refusal::BadData.into()),
-            Request::List => {
-                let mut saves = self.console.saves()?;
-                saves.retain(|s| self.enabled.contains(&s.id.title));
-                c.send(&Response::Saves(saves))
+            Request::List { active } => {
+                self.console.active(&active);
+                let mut on: Vec<u64> = active.iter().map(|id| id.title).collect();
+                on.sort_unstable();
+                on.dedup();
+                let (off, on): (Vec<u64>, Vec<u64>) =
+                    on.into_iter().partition(|t| self.disabled.contains(t));
+                let saves = self.console.saves(Some(&on))?;
+                c.send(&Response::Saves { saves, off })
+            }
+            Request::Stands(id) => {
+                let commit = self.info(id)?.commit;
+                self.check_closed(id)?;
+                let listing = self.console.listing(&id)?.without_local_files();
+                // As when reading, a save made meanwhile has a newer number.
+                self.check_closed(id)?;
+                c.send(&Response::Stands {
+                    commit,
+                    fingerprint: listing.fingerprint(),
+                })
+            }
+            Request::Catalog => {
+                // Without names, the PC numbers them.
+                let users = self.console.users().unwrap_or_default();
+                let saves = self.console.saves(None)?;
+                c.send(&Response::Catalog { users, saves })
+            }
+            Request::Game(title) => {
+                let (name, mut icon) = self.console.game(title)?;
+                if icon.len() > MAX_ICON {
+                    icon.clear();
+                }
+                c.send(&Response::Game {
+                    name,
+                    icon: icon.len() as u32,
+                })?;
+                c.send_data(&icon)
             }
             Request::Read(id) => self.read(c, id),
             Request::Tell { id, told } => {
-                if !self.enabled.contains(&id.title) {
+                if self.disabled.contains(&id.title) {
                     return Err(Refusal::NotEnabled.into());
                 }
                 self.console.told(&id, told);
                 c.send(&Response::Ready)
             }
-            Request::Replace { id, expected, new } => {
-                let result = self.replace(c, id, expected, new);
+            Request::Replace {
+                id,
+                expected,
+                new,
+                token,
+            } => {
+                let result = self.replace(c, id, expected, new, token);
                 let _ = self.console.stage_clear();
                 result
             }
@@ -222,10 +273,10 @@ impl<C: Console> Agent<C> {
     }
 
     fn info(&mut self, id: SaveId) -> Result<SaveInfo, Refusal> {
-        if !self.enabled.contains(&id.title) {
+        if self.disabled.contains(&id.title) {
             return Err(Refusal::NotEnabled);
         }
-        let saves = self.console.saves()?;
+        let saves = self.console.saves(Some(&[id.title]))?;
         saves
             .into_iter()
             .find(|s| s.id == id)
@@ -285,6 +336,7 @@ impl<C: Console> Agent<C> {
         id: SaveId,
         expected: Option<Fingerprint>,
         new: Listing,
+        token: Token,
     ) -> Result<(), LinkError> {
         let info = self.info(id)?;
         // An empty save counts as missing, and that never replaces anything.
@@ -329,7 +381,7 @@ impl<C: Console> Agent<C> {
         }
         // Hashing the save takes a while.
         self.check_closed(id)?;
-        self.console.replace(&id, &new)?;
+        self.console.replace(&id, &new, &token)?;
 
         // In this order, a save made meanwhile has a newer number than ours.
         let commit = self.info(id)?.commit;

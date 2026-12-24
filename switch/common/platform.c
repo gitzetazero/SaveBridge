@@ -1,4 +1,5 @@
 // What the Rust code needs from the console. See savebridge.h.
+#include <stddef.h>
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,11 +40,10 @@ bool sbc_moment(int64_t time, SbcMoment *out) {
 
 void sbc_random(void *out, size_t len) { randomGet(out, len); }
 
-static uint32_t add_save(const FsSaveDataInfo *info, SbcSave *out) {
-    FsSaveDataExtraData extra;
+static uint32_t describe(const FsSaveDataInfo *info, SbcSave *out) {
+    FsSaveDataExtraData extra = {0};
     Result rc = fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(
         &extra, sizeof(extra), (FsSaveDataSpaceId)info->save_data_space_id, info->save_data_id);
-    if (R_FAILED(rc)) return rc;
     *out = (SbcSave){
         .title = info->application_id,
         .commit = extra.commit_id,
@@ -51,31 +51,94 @@ static uint32_t add_save(const FsSaveDataInfo *info, SbcSave *out) {
         .journal = extra.journal_size,
     };
     memcpy(out->user, &info->uid, sizeof(out->user));
-    return 0;
+    return rc;
 }
 
-uint32_t sbc_saves(const uint64_t *titles, uint32_t count, SbcSave *out, uint32_t max,
-                   uint32_t *found) {
-    *found = 0;
+static bool wanted(uint64_t title, const uint64_t *titles, uint32_t count) {
+    if (!titles) return title != 0;
+    for (uint32_t i = 0; i < count; i++)
+        if (titles[i] == title) return true;
+    return false;
+}
+
+uint32_t sbc_saves(const uint64_t *titles, uint32_t count, SbcEachSave each, void *context) {
     FsSaveDataInfoReader reader;
     Result rc = fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User);
     if (R_FAILED(rc)) return rc;
-    while (*found < max) {
+    while (true) {
         FsSaveDataInfo info;
         s64 read = 0;
         rc = fsSaveDataInfoReaderRead(&reader, &info, 1, &read);
         if (R_FAILED(rc) || read == 0) break;
-        if (info.save_data_type != FsSaveDataType_Account) continue;
-        for (uint32_t i = 0; i < count; i++) {
-            if (info.application_id != titles[i]) continue;
-            rc = add_save(&info, &out[*found]);
-            if (R_SUCCEEDED(rc)) ++*found;
-            break;
-        }
-        if (R_FAILED(rc)) break;
+        // Only the ones that `sbc_mount` opens.
+        if (info.save_data_type != FsSaveDataType_Account || info.save_data_index != 0 ||
+            info.save_data_rank != FsSaveDataRank_Primary ||
+            !wanted(info.application_id, titles, count))
+            continue;
+        SbcSave save;
+        // A damaged one has no size, so nothing fits in it. It is offered only
+        // to whoever uses it already.
+        if (R_SUCCEEDED(describe(&info, &save)) || titles) each(context, &save);
     }
     fsSaveDataInfoReaderClose(&reader);
     return rc;
+}
+
+// The sessions are closed each time, because the console allows very few.
+uint32_t sbc_users(SbcEachUser each, void *context) {
+    AccountUid users[ACC_USER_LIST_SIZE];
+    s32 count = 0;
+    Result rc = accountInitialize(AccountServiceType_System);
+    if (R_FAILED(rc)) return rc;
+    rc = accountListAllUsers(users, ACC_USER_LIST_SIZE, &count);
+    for (s32 i = 0; R_SUCCEEDED(rc) && i < count; i++) {
+        AccountProfile profile;
+        AccountProfileBase base;
+        // Without its name it still has saves, so it is not a failure.
+        if (R_FAILED(accountGetProfile(&profile, users[i]))) continue;
+        if (R_SUCCEEDED(accountProfileGet(&profile, NULL, &base))) {
+            char name[sizeof(base.nickname) + 1] = {0};
+            memcpy(name, base.nickname, sizeof(base.nickname));
+            each(context, (const uint8_t *)&users[i], name);
+        }
+        accountProfileClose(&profile);
+    }
+    accountExit();
+    return rc;
+}
+
+// How the names are stored, since firmware 21. This libnx has no field for it.
+#define TITLES_FORMAT 0x3215
+_Static_assert(offsetof(NacpStruct, neighbor_detection_client_configuration) == TITLES_FORMAT + 3,
+               "the fields have moved");
+
+uint32_t sbc_game(uint64_t title, SbcGotGame got, void *context) {
+    NsApplicationControlData *data = malloc(sizeof(*data));
+    if (!data) return MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+    Result rc = nsInitialize();
+    if (R_FAILED(rc)) {
+        free(data);
+        return rc;
+    }
+    u64 size = 0;
+    // It fails for a deleted game, which is not a problem.
+    if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, title, data,
+                                                sizeof(*data), &size)) &&
+        size >= sizeof(data->nacp) && size <= sizeof(*data)) {
+        NacpLanguageEntry *entry = NULL;
+        const char *name = NULL;
+        // Any other format is compressed.
+        if (((const u8 *)&data->nacp)[TITLES_FORMAT] == 0 &&
+            R_SUCCEEDED(nsGetApplicationDesiredLanguage(&data->nacp, &entry)) && entry) {
+            entry->name[sizeof(entry->name) - 1] = 0;
+            name = entry->name;
+        }
+        size_t icon = size - sizeof(data->nacp);
+        got(context, name, icon ? data->icon : NULL, icon);
+    }
+    nsExit();
+    free(data);
+    return 0;
 }
 
 // The sessions are closed each time, because the console allows very few.

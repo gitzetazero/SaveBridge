@@ -1,6 +1,6 @@
 [package]
 name = "savebridge-pc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "SaveBridge for Windows: keeps emulator saves in sync with a console"
 license = "MIT"
@@ -19,6 +19,7 @@ tauri-winrt-notification = "0.9.0"
 time = { version = "0.3", features = ["local-offset"] }
 tray-icon = { version = "0.29.0", default-features = false }
 winreg = "0.56.0"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 [dependencies.windows-sys]
 version = "0.61.2"

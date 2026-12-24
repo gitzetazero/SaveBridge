@@ -29,8 +29,10 @@ pub enum LinkError {
     /// The session failed earlier and cannot be used again.
     Closed,
     TooLong,
-    /// The other side does not follow the protocol, or uses another version.
+    /// The other side does not follow the protocol.
     Protocol,
+    /// The other side has this version of SaveBridge's protocol, not ours.
+    Version(u16),
     Refused(Refusal),
 }
 
@@ -57,6 +59,9 @@ impl fmt::Display for LinkError {
             LinkError::Closed => f.write_str("the session is closed"),
             LinkError::TooLong => f.write_str("the message is too long"),
             LinkError::Protocol => f.write_str("the other device sent something unexpected"),
+            LinkError::Version(_) => {
+                f.write_str("the other device has another version of SaveBridge")
+            }
             LinkError::Refused(r) => r.fmt(f),
         }
     }

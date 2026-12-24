@@ -100,7 +100,7 @@ fn model() -> Model {
         now: Some(at(23, 18, 45)),
         address: Some("192.0.2.10".into()),
         problem: None,
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
     }
 }
 

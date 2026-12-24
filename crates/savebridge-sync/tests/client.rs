@@ -4,7 +4,7 @@ use std::{fs, net::TcpListener, thread};
 
 use common::*;
 use savebridge_link::{
-    Channel, Identity, Io, LinkError, Refusal, Request, Response, Session, VERSION,
+    Channel, Identity, Io, LinkError, Refusal, Request, Response, SaveId, Session, VERSION,
 };
 use savebridge_sync::{Client, SyncError, folder_listing, pair, random};
 
@@ -40,7 +40,27 @@ fn download_matches_the_console() {
     let (commit, fingerprint) = client.download(&GAME, &into).unwrap();
     assert_eq!(read_tree(&into), tree(files));
     assert_eq!(fingerprint, folder_listing(&into).unwrap().fingerprint());
-    assert_eq!(client.saves().unwrap()[0].commit, commit);
+    assert_eq!(client.saves(&[GAME]).unwrap().saves[0].commit, commit);
+}
+
+#[test]
+fn the_catalog_comes_with_names_and_pictures() {
+    let c = console();
+    for n in 0..300 {
+        let id = SaveId {
+            title: 0x0100_0000_0000_0000 + (n << 16),
+            user: [1; 16],
+        };
+        c.switch.add_save(id, &[("a", b"1")]);
+    }
+    c.switch.name_user([1; 16], "Ana");
+    let icon = vec![3; 100_000];
+    c.switch.name_game(GAME.title, "Pokopia", &icon);
+    let mut client = c.connect();
+    let catalog = client.catalog().unwrap();
+    assert_eq!((catalog.saves.len(), catalog.users.len()), (300, 1));
+    assert_eq!(client.game(GAME.title).unwrap(), ("Pokopia".into(), icon));
+    assert_eq!(client.game(1).unwrap(), (String::new(), Vec::new()));
 }
 
 #[test]
@@ -62,10 +82,10 @@ fn replace_matches_the_folder() {
     let mut client = c.connect();
     let (_, before) = client.download(&GAME, &t.0.join("in")).unwrap();
     let from = t.0.join("pc");
-    let (commit, after) = client.replace(&GAME, before, &from).unwrap();
+    let (commit, after) = client.replace(&GAME, before, &from, [1; 16]).unwrap();
     assert_eq!(c.switch.files(&GAME), tree(files));
     assert_eq!(Some(after), folder_listing(&from).unwrap().fingerprint());
-    assert_eq!(client.saves().unwrap()[0].commit, commit);
+    assert_eq!(client.saves(&[GAME]).unwrap().saves[0].commit, commit);
 }
 
 #[test]
@@ -78,7 +98,7 @@ fn empty_folders_are_copied() {
     let (_, before) = client.download(&GAME, &into).unwrap();
     assert!(into.join("hollow/deep").is_dir());
     fs::create_dir(into.join("second")).unwrap();
-    client.replace(&GAME, before, &into).unwrap();
+    client.replace(&GAME, before, &into, [1; 16]).unwrap();
     let mut dirs = c.switch.dirs(&GAME);
     dirs.sort();
     assert_eq!(dirs, ["hollow", "hollow/deep", "second"]);
@@ -94,7 +114,7 @@ fn local_files_stay_here() {
     let (_, before) = client.download(&GAME, &into).unwrap();
     assert_eq!(read_tree(&into), tree(&[("a", b"1")]));
     fs::write(into.join(".yuzu_save_size"), b"s").unwrap();
-    client.replace(&GAME, before, &into).unwrap();
+    client.replace(&GAME, before, &into, [1; 16]).unwrap();
     let kept = tree(&[("a", b"1"), (".nx_save_meta.bin", b"m")]);
     assert_eq!(c.switch.files(&GAME), kept);
 }
@@ -148,9 +168,9 @@ fn refusals_keep_the_connection() {
     c.switch.set_open(GAME.title, true);
     write_tree(&t.0.join("pc"), &[("a", b"2")]);
     let mut client = c.connect();
-    let r = client.replace(&GAME, None, &t.0.join("pc"));
+    let r = client.replace(&GAME, None, &t.0.join("pc"), [1; 16]);
     assert_eq!(link_error(r), LinkError::Refused(Refusal::GameOpen));
-    assert_eq!(client.saves().unwrap().len(), 1);
+    assert_eq!(client.saves(&[GAME]).unwrap().saves.len(), 1);
 }
 
 #[test]
@@ -175,6 +195,6 @@ fn different_version_is_reported() {
         assert_eq!(c.recv::<Request>().unwrap_err(), LinkError::Io);
     });
     let r = Client::connect(addr, &pc, &key, "PC");
-    assert_eq!(link_error(r), LinkError::Protocol);
+    assert_eq!(link_error(r), LinkError::Version(VERSION + 1));
     t.join().unwrap();
 }

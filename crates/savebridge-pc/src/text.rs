@@ -3,7 +3,12 @@
 use savebridge_sync::Side;
 use time::{OffsetDateTime, UtcOffset};
 
-use crate::worker::{GameView, Message, Notice, Phase, Status};
+use crate::{
+    config::LinkProblem,
+    emulator::{Kind, Problem},
+    offers::{Offer, OfferState},
+    worker::{GameView, Message, Notice, Phase, Status},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -86,6 +91,7 @@ impl Lang {
             Phase::Unpaired => self.pick("Sin vincular", "Not linked"),
             Phase::Searching => self.pick("Buscando la Switch", "Looking for the Switch"),
             Phase::Absent => self.pick("Switch no conectada", "Switch not connected"),
+            Phase::Outdated => self.pick("Actualiza SaveBridge", "Update SaveBridge"),
             Phase::NoAnswer => self.pick("La Switch no responde", "The Switch does not answer"),
             Phase::Comparing | Phase::Working => {
                 self.pick("Comprobando las partidas", "Checking the saves")
@@ -105,7 +111,10 @@ impl Lang {
             Status::EmulatorOpen | Status::GameOpen => self.pick("En espera", "Waiting"),
             Status::CreateOnConsole => self.pick("Abre el juego", "Open the game"),
             Status::OtherUser => self.pick("Elige el usuario", "Choose the user"),
-            Status::TooBig | Status::Failed(_) => self.pick("No se ha podido", "Not possible"),
+            Status::TurnedOff => self.pick("Desactivado en la Switch", "Off on the Switch"),
+            Status::Blocked(_) | Status::TooBig | Status::Failed(_) => {
+                self.pick("No se ha podido", "Not possible")
+            }
         }
     }
 
@@ -143,10 +152,18 @@ impl Lang {
                 "Has avanzado en los dos aparatos. Elige con cuál sigues; la otra se guarda y podrás recuperarla.",
                 "You made progress on both devices. Choose which one to continue; the other is kept and you can restore it.",
             ),
-            Status::EmulatorOpen => self.pick(
-                "Esperando a que cierres Fritchii.",
-                "Waiting for you to close Fritchii.",
+            Status::EmulatorOpen => {
+                let name = game.emulator.name();
+                return match self {
+                    Lang::Es => format!("{last}Esperando a que cierres {name}."),
+                    Lang::En => format!("{last}Waiting for you to close {name}."),
+                };
+            }
+            Status::TurnedOff => self.pick(
+                "Está desactivado en la Switch. Actívalo allí en SaveBridge, en «Añadir juego», para volver a sincronizarlo.",
+                "It is turned off on the Switch. Turn it on there in SaveBridge, in “Add game”, to sync it again.",
             ),
+            Status::Blocked(problem) => return last + &self.blocked(game.emulator, *problem),
             Status::GameOpen => self.pick(
                 "Esperando a que cierres el juego en la Switch.",
                 "Waiting for you to close the game on the Switch.",
@@ -156,8 +173,8 @@ impl Lang {
                 "The save changed during the check. It will be tried again.",
             ),
             Status::CreateOnConsole => self.pick(
-                "Abre el juego una vez en la Switch para crear su partida. Si lo desactivaste en SaveBridge de la Switch, actívalo allí.",
-                "Open the game once on the Switch to create its save. If you turned it off in SaveBridge on the Switch, turn it on there.",
+                "Abre el juego una vez en la Switch para crear su partida.",
+                "Open the game once on the Switch to create its save.",
             ),
             Status::OtherUser => self.pick(
                 "Esta Switch no tiene partida del usuario que elegiste, pero sí de otro. En Ajustes, desactiva el juego y añádelo de nuevo para elegirlo.",
@@ -221,28 +238,146 @@ impl Lang {
                 "La configuración estaba dañada y hay que hacerla de nuevo. Tus partidas no se han tocado.",
                 "The settings were damaged and must be made again. Your saves were not touched.",
             ),
-            Message::NotAnEmulator => self.pick(
-                "En esa carpeta no está Fritchii con sus partidas. Elige la que contiene fritchii.exe.",
-                "Fritchii and its saves are not in that folder. Choose the one with fritchii.exe.",
+            Message::NotAnEmulator(kind) => {
+                return self.problem(*kind, Problem::NotThisEmulator);
+            }
+            Message::NeedsData(kind) => return self.problem(*kind, Problem::NoData),
+            Message::BadSettings(kind) => return self.problem(*kind, Problem::Settings),
+            Message::Outdated => self.outdated(),
+            Message::Repeated => self.pick(
+                "Ese juego o esa partida del emulador ya están activados. No se ha cambiado nada.",
+                "That game or that emulator save is already turned on. Nothing was changed.",
             ),
             Message::Restored => self.pick(
                 "Versión recuperada en el PC. Pasará a la Switch cuando se conecte; si allí has avanzado, te preguntará antes.",
                 "Version restored on the PC. It will go to the Switch when it connects; if you made progress there, you will be asked first.",
             ),
-            Message::EmulatorOpen => self.pick(
-                "Cierra Fritchii y vuelve a intentarlo. No se ha cambiado nada.",
-                "Close Fritchii and try again. Nothing was changed.",
-            ),
+            Message::EmulatorOpen(kind) => {
+                let name = kind.name();
+                return match self {
+                    Lang::Es => format!(
+                        "Cierra {name} y vuelve a intentarlo. No se ha cambiado nada."
+                    ),
+                    Lang::En => format!("Close {name} and try again. Nothing was changed."),
+                };
+            }
             Message::SaveChanged => self.pick(
                 "La partida ha cambiado mientras tanto. No se ha recuperado nada; vuelve a intentarlo.",
                 "The save changed meanwhile. Nothing was restored; try again.",
             ),
-            Message::SetAside => self.pick(
-                "Una copia anterior se interrumpió. Se ha arreglado y hay una partida guardada como descartada: mira las versiones guardadas.",
-                "An earlier copy was interrupted. It was repaired and a save was kept as discarded: see the saved versions.",
-            ),
         };
         text.into()
+    }
+
+    pub fn set_aside(self) -> &'static str {
+        self.pick(
+            "Una copia anterior se interrumpió. Se ha arreglado y hay una partida guardada como descartada: mira las versiones guardadas.",
+            "An earlier copy was interrupted. It was repaired and a save was kept as discarded: see the saved versions.",
+        )
+    }
+
+    pub fn outdated(self) -> &'static str {
+        self.pick(
+            "Actualiza SaveBridge en los dos aparatos. La Switch tiene otra versión. Tus partidas y la vinculación siguen igual.",
+            "Update SaveBridge on both devices. The Switch has another version. Your saves and the link stay the same.",
+        )
+    }
+
+    pub fn choose_folder(self, kind: Kind) -> String {
+        let name = kind.name();
+        match self {
+            Lang::Es => format!("Elegir carpeta de {name}"),
+            Lang::En => format!("Choose {name} folder"),
+        }
+    }
+
+    /// Why the saves of an emulator cannot be found.
+    pub fn problem(self, kind: Kind, problem: Problem) -> String {
+        let (name, program) = (kind.name(), kind.program());
+        match (problem, self) {
+            (Problem::NoData, Lang::Es) => format!(
+                "No encuentro los datos de {name}. Ábrelo una vez, o elige su carpeta de datos: la que contiene «nand»."
+            ),
+            (Problem::NoData, Lang::En) => format!(
+                "The data of {name} was not found. Open it once, or choose its data folder: the one with “nand”."
+            ),
+            (Problem::Settings, Lang::Es) => format!(
+                "Los ajustes de {name} guardan las partidas en una carpeta que no se puede abrir. Si está en otro disco, conéctalo."
+            ),
+            (Problem::Settings, Lang::En) => format!(
+                "The settings of {name} keep the saves in a folder that cannot be opened. If it is on another drive, connect it."
+            ),
+            (Problem::NotThisEmulator, Lang::Es) => {
+                format!("En esa carpeta no está {name}. Elige la que contiene {program}.")
+            }
+            (Problem::NotThisEmulator, Lang::En) => {
+                format!("{name} is not in that folder. Choose the one with {program}.")
+            }
+        }
+    }
+
+    fn blocked(self, kind: Kind, problem: LinkProblem) -> String {
+        let name = kind.name();
+        match (problem, self) {
+            (LinkProblem::Folder(problem), _) => self.problem(kind, problem),
+            (LinkProblem::NoEmulator, Lang::Es) => {
+                format!("Falta elegir la carpeta de {name} en Ajustes.")
+            }
+            (LinkProblem::NoEmulator, Lang::En) => {
+                format!("Choose the {name} folder in Settings.")
+            }
+            (LinkProblem::Linked, Lang::Es) => format!(
+                "{name} comparte esta partida con otro emulador, que podría estar usándola. SaveBridge no la toca."
+            ),
+            (LinkProblem::Linked, Lang::En) => format!(
+                "{name} shares this save with another emulator, which could be using it. SaveBridge leaves it alone."
+            ),
+            (LinkProblem::Repeated | LinkProblem::Profile, Lang::Es) => {
+                "Otro juego usa la misma partida. En Ajustes, desactívalo y añádelo de nuevo."
+                    .into()
+            }
+            (LinkProblem::Repeated | LinkProblem::Profile, Lang::En) => {
+                "Another game uses the same save. In Settings, turn it off and add it again.".into()
+            }
+        }
+    }
+
+    /// What to know before turning a game on.
+    pub fn offer(self, offer: &Offer, kind: Kind) -> String {
+        let name = kind.name();
+        let state = match (offer.state, self) {
+            (OfferState::On, _) => return self.pick("Ya activado", "Already on").into(),
+            (OfferState::OpenFirst, Lang::Es) => {
+                return format!("Ábrelo una vez en {name} para poder activarlo");
+            }
+            (OfferState::OpenFirst, Lang::En) => {
+                return format!("Open it once in {name} to turn it on");
+            }
+            (OfferState::TooBig, _) => {
+                return self
+                    .pick(
+                        "No cabe: SaveBridge no puede llevar a la Switch la partida del PC",
+                        "Too big: SaveBridge cannot take the PC save to the Switch",
+                    )
+                    .into();
+            }
+            (OfferState::Linked, Lang::Es) => {
+                return format!("{name} comparte esta partida con otro emulador");
+            }
+            (OfferState::Linked, Lang::En) => {
+                return format!("{name} shares this save with another emulator");
+            }
+            (OfferState::Ready, _) if offer.on_pc => {
+                self.pick("Con partida en los dos", "With a save on both")
+            }
+            (OfferState::Ready, _) => {
+                self.pick("Con partida en la Switch", "With a save on the Switch")
+            }
+        };
+        match offer.checked {
+            true => state.into(),
+            false => format!("{} · {state}", self.pick("Sin comprobar", "Not checked")),
+        }
     }
 
     pub fn notice(self, notice: &Notice) -> String {

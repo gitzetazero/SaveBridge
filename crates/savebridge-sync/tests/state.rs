@@ -19,6 +19,7 @@ fn full() -> GameState {
             pc: A,
             switch: B,
         }),
+        sending: Some(([7; 16], A)),
     }
 }
 
@@ -32,6 +33,25 @@ fn remembers_after_restart() {
     let s = State::load(&path).unwrap();
     assert_eq!(s.get(&GAME), full());
     assert_eq!(s.get(&OTHER), GameState::default());
+}
+
+/// Made by the published version 0.1.0.
+#[test]
+fn state_of_version_0_1_is_kept() {
+    let t = Temp::new();
+    let path = t.0.join("state.json");
+    let array = |n: u8| format!("{:?}", [n; 32]);
+    let (a, b, pair) = (array(1), array(2), array(4));
+    let old = format!(
+        r#"{{"version":1,"games":{{"0100289584648000-{}":{{"pair":{pair},"shared":{a},
+        "switch":[18446744073709551615,{b}],
+        "choice":{{"keep":"pc","pc":{a},"switch":{b}}}}}}}}}"#,
+        "01".repeat(16)
+    );
+    fs::write(&path, old).unwrap();
+    let mut wanted = full();
+    wanted.sending = None;
+    assert_eq!(State::load(&path).unwrap().get(&GAME), wanted);
 }
 
 #[test]

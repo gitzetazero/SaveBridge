@@ -7,6 +7,7 @@
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use savebridge_core::{
@@ -15,33 +16,21 @@ use savebridge_core::{
     receive_titles_checked, recover_if,
     transaction::Check,
 };
-use savebridge_link::{
-    Fingerprint, Key, LinkError, Listing, Refusal, SaveId, SaveInfo, Told, fits,
-};
+use savebridge_link::{Fingerprint, Key, LinkError, Listing, Refusal, SaveId, Token, Told, fits};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Choice, Client, Decision, Side, State, SyncError, decide, folder_listing,
+    Choice, Client, Decision, Saves, Side, State, SyncError, decide, folder_listing,
+    listings::Listings,
+    random,
     state::{self, GameState},
 };
 
-/// The same game on both devices.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Game {
-    pub name: &'static str,
-    pub switch_title: u64,
-    pub emulator_title: u64,
-}
-
-pub const GAMES: &[Game] = &[Game {
-    name: "Pokémon Pokopia",
-    switch_title: 0x0100_2895_8464_8000,
-    emulator_title: 0x0400_A3A0_1EE4_C000,
-}];
-
-#[derive(Debug, Clone)]
+/// A save on both devices.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
-    pub game: &'static Game,
+    /// The game on the console.
+    pub title: u64,
     /// Console user that owns the save.
     pub user: [u8; 16],
     /// Save folder of the emulator. Its parent must exist.
@@ -51,7 +40,7 @@ pub struct Link {
 impl Link {
     pub fn id(&self) -> SaveId {
         SaveId {
-            title: self.game.switch_title,
+            title: self.title,
             user: self.user,
         }
     }
@@ -84,6 +73,8 @@ pub enum Outcome {
     /// The console has saves of this game, but none of the linked user.
     OtherUser,
     TooBig,
+    /// The game was turned off on the console.
+    TurnedOff,
     Failed(String),
 }
 
@@ -92,11 +83,12 @@ pub struct Report {
     pub outcomes: Vec<(SaveId, Outcome)>,
     /// What ended the synchronization early. The missing games were not
     /// finished.
-    pub error: Option<SyncError>,
-    /// Saves that recovering an interrupted restore moved to the history, and
-    /// that may have newer progress. The user should know.
-    pub set_aside: Vec<PathBuf>,
+    pub error: Option<LinkError>,
 }
+
+/// If the emulator that uses this save folder is open. If it is not known,
+/// it counts as open.
+pub type EmulatorOpen = Box<dyn Fn(&Path) -> bool + Send>;
 
 /// What [`Engine::restore`] did. The save is unchanged unless it is `Done`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,13 +98,29 @@ pub enum Restored {
     Changed,
 }
 
+/// A write that the console could not finish.
+struct Broken {
+    id: SaveId,
+    pc: Option<Fingerprint>,
+    commit: u64,
+    at: Instant,
+    why: Refusal,
+}
+
+/// Before trying again the same write. Each one wears the console's storage.
+const AGAIN: Duration = Duration::from_secs(30 * 60);
+
 pub struct Engine {
     data: PathBuf,
     links: Vec<Link>,
+    /// Saves that cannot be synchronized now.
+    stuck: Vec<SaveId>,
     state: State,
-    emulator_open: Box<dyn Fn() -> bool + Send>,
+    listings: Listings,
+    emulator_open: EmulatorOpen,
     /// Not reported yet.
     set_aside: Vec<PathBuf>,
+    broken: Vec<Broken>,
     _lock: File,
 }
 
@@ -124,7 +132,7 @@ impl Engine {
     pub fn new(
         data: PathBuf,
         links: Vec<Link>,
-        emulator_open: Box<dyn Fn() -> bool + Send>,
+        emulator_open: EmulatorOpen,
     ) -> Result<Engine, SyncError> {
         fs::create_dir_all(&data)?;
         let lock = File::create(data.join("lock"))?;
@@ -139,8 +147,11 @@ impl Engine {
             state: State::load(&data.join("state.json"))?,
             data,
             links,
+            stuck: Vec::new(),
+            listings: Listings::default(),
             emulator_open,
             set_aside: Vec::new(),
+            broken: Vec::new(),
             _lock: lock,
         };
         engine.recover()?;
@@ -151,11 +162,41 @@ impl Engine {
         let own = std::path::absolute(&self.data)?;
         let open = &self.emulator_open;
         let done = recover_if(&self.data.join("transactions"), &mut |folders| {
-            folders.iter().all(|f| f.starts_with(&own)) || !open()
+            let mut folders = folders.iter();
+            folders.all(|f| f.starts_with(&own) || !open(f))
         })?;
         self.set_aside
             .extend(done.iter().flat_map(|r| r.conflicts.iter().cloned()));
         Ok(done)
+    }
+
+    /// Saves that the user chose but have no link now. The console shows that
+    /// they failed.
+    pub fn set_stuck(&mut self, stuck: Vec<SaveId>) {
+        self.stuck = stuck;
+    }
+
+    /// The user wants another try of what failed.
+    pub fn try_again(&mut self) {
+        self.broken.clear();
+    }
+
+    /// Saves that recovering an interrupted restore moved to the history since
+    /// the last call. They may have newer progress, so the user should know.
+    pub fn take_set_aside(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.set_aside)
+    }
+
+    /// Reads the saves of this PC, which can take a while. Afterwards the
+    /// console does not have to wait for it.
+    pub fn prepare(&self) {
+        for link in &self.links {
+            if !(self.emulator_open)(&link.pc_folder) {
+                // If there is a problem, synchronizing finds it again.
+                let _ = self.listings.get(&link.pc_folder);
+                let _ = self.listings.get(&self.mirror(&link.id()));
+            }
+        }
     }
 
     /// Records the user's answer. The next synchronization applies it if both
@@ -196,7 +237,7 @@ impl Engine {
             Some(EMULATOR_OPEN) => return Ok(Restored::EmulatorOpen),
             Some(_) => return Err(SyncError::State("a restore is unfinished".into())),
         }
-        if (self.emulator_open)() {
+        if (self.emulator_open)(&link.pc_folder) {
             return Ok(Restored::EmulatorOpen);
         }
         let before = self.state.get(id);
@@ -206,6 +247,9 @@ impl Engine {
         // Otherwise the console's newer save would silently replace this one.
         if game.shared == wanted {
             game.shared = None;
+        }
+        if game.sending.is_some_and(|(_, sent)| Some(sent) == wanted) {
+            game.sending = None;
         }
         self.state.set(id, game)?;
         let pc = folder_listing(&link.pc_folder)?.fingerprint();
@@ -240,18 +284,19 @@ impl Engine {
         if let Err(e) = self.sync_all(client, &mut report.outcomes) {
             report.error = Some(e);
         } else {
-            for (id, outcome) in &report.outcomes {
+            let done = report.outcomes.iter();
+            let done = done.map(|(id, outcome)| (id, told(outcome)));
+            for (id, told) in done.chain(self.stuck.iter().map(|id| (id, Told::Failed))) {
                 // The saves are already right: this is only for its screen.
-                match client.tell(id, told(outcome)) {
-                    Ok(()) | Err(SyncError::Link(LinkError::Refused(_))) => {}
-                    Err(e) => {
+                match client.tell(id, told) {
+                    Err(SyncError::Link(e)) if !matches!(e, LinkError::Refused(_)) => {
                         report.error = Some(e);
                         break;
                     }
+                    _ => {}
                 }
             }
         }
-        report.set_aside = std::mem::take(&mut self.set_aside);
         report
     }
 
@@ -259,19 +304,27 @@ impl Engine {
         &mut self,
         client: &mut Client,
         outcomes: &mut Vec<(SaveId, Outcome)>,
-    ) -> Result<(), SyncError> {
-        let recoveries = self.recover()?;
-        let saves = client.saves()?;
-        for link in self.links.clone() {
+    ) -> Result<(), LinkError> {
+        let links = self.links.clone();
+        let ids = links.iter().map(Link::id);
+        let active: Vec<SaveId> = ids.chain(self.stuck.iter().copied()).collect();
+        // A problem of the console or of this PC with all of them.
+        let ready = client.saves(&active).and_then(|saves| {
+            let recoveries = self.recover()?;
+            Ok((saves, recoveries))
+        });
+        let (saves, recoveries) = match ready {
+            Ok(ready) => ready,
+            Err(SyncError::Link(e)) if !matches!(e, LinkError::Refused(_)) => return Err(e),
+            Err(e) => {
+                let failed = |l: &Link| (l.id(), Outcome::Failed(e.to_string()));
+                outcomes.extend(links.iter().map(failed));
+                return Ok(());
+            }
+        };
+        for link in links {
             let id = link.id();
-            let own = [
-                std::path::absolute(&link.pc_folder)?,
-                std::path::absolute(self.mirror(&id))?,
-            ];
-            let result = match blocked(&recoveries, &own) {
-                Some(outcome) => Ok(outcome),
-                None => self.sync_game(client, &link, &saves),
-            };
+            let result = self.sync_if_whole(client, &link, &saves, &recoveries);
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(SyncError::Link(LinkError::Refused(r))) => match r {
@@ -280,7 +333,7 @@ impl Engine {
                     Refusal::TooBig => Outcome::TooBig,
                     other => Outcome::Failed(other.to_string()),
                 },
-                Err(SyncError::Link(e)) => return Err(e.into()),
+                Err(SyncError::Link(e)) => return Err(e),
                 Err(e) => Outcome::Failed(e.to_string()),
             };
             outcomes.push((id, outcome));
@@ -288,20 +341,41 @@ impl Engine {
         Ok(())
     }
 
+    fn sync_if_whole(
+        &mut self,
+        client: &mut Client,
+        link: &Link,
+        saves: &Saves,
+        recoveries: &[Recovery],
+    ) -> Result<Outcome, SyncError> {
+        let own = [
+            std::path::absolute(&link.pc_folder)?,
+            std::path::absolute(self.mirror(&link.id()))?,
+        ];
+        match blocked(recoveries, &own) {
+            Some(outcome) => Ok(outcome),
+            None => self.sync_game(client, link, saves),
+        }
+    }
+
     fn sync_game(
         &mut self,
         client: &mut Client,
         link: &Link,
-        saves: &[SaveInfo],
+        saves: &Saves,
     ) -> Result<Outcome, SyncError> {
-        if (self.emulator_open)() {
+        if saves.off.contains(&link.title) {
+            return Ok(Outcome::TurnedOff);
+        }
+        let open = |e: &Engine| (e.emulator_open)(&link.pc_folder);
+        if open(self) {
             return Ok(EMULATOR_OPEN);
         }
         let id = link.id();
-        let pc_listing = folder_listing(&link.pc_folder)?;
+        let pc_listing = self.listings.get(&link.pc_folder)?;
         let pc = pc_listing.fingerprint();
-        let Some(info) = saves.iter().find(|s| s.id == id) else {
-            let other = saves.iter().any(|s| s.id.title == id.title);
+        let Some(info) = saves.saves.iter().find(|s| s.id == id) else {
+            let other = saves.saves.iter().any(|s| s.id.title == id.title);
             return Ok(match pc {
                 _ if other => Outcome::OtherUser,
                 None => Outcome::Nothing,
@@ -316,7 +390,15 @@ impl Engine {
             };
             self.state.set(&id, new)?;
         }
-        let switch = self.refresh_mirror(client, info)?;
+        let mut game = self.state.get(&id);
+        if let Some((token, sent)) = game.sending.take() {
+            // The answer was lost, but the console remembers what arrived.
+            if info.received == Some(token) {
+                game.shared = Some(sent);
+            }
+            self.state.set(&id, game)?;
+        }
+        let switch = self.refresh_mirror(client, &id, info.commit)?;
 
         let mut game = self.state.get(&id);
         let choice = game
@@ -337,6 +419,11 @@ impl Engine {
                 _ => Outcome::Nothing,
             },
             Decision::Copy { from: Side::Pc } => {
+                self.broken.retain(|b| b.at.elapsed() < AGAIN);
+                let same = |b: &&Broken| (b.id, b.pc, b.commit) == (id, pc, info.commit);
+                if let Some(broken) = self.broken.iter().find(same) {
+                    return Err(LinkError::Refused(broken.why).into());
+                }
                 if !fits(&pc_listing, info) {
                     return Ok(Outcome::TooBig);
                 }
@@ -344,13 +431,31 @@ impl Engine {
                 let copy = self.empty_folder("outgoing")?;
                 copy_save(&link.pc_folder, &pc_listing, &copy)?;
                 if folder_listing(&copy)?.fingerprint() != pc {
+                    self.listings.forget(&link.pc_folder);
                     return Ok(Outcome::Waiting(Wait::Changed));
                 }
-                if (self.emulator_open)() {
+                if open(self) {
                     return Ok(EMULATOR_OPEN);
                 }
-                let (commit, stored) = client.replace(&id, switch, &copy)?;
+                let mut token = Token::default();
+                random(&mut token);
+                let mut sending = game;
+                sending.sending = pc.map(|pc| (token, pc));
+                self.state.set(&id, sending)?;
+                let done = client.replace(&id, switch, &copy, token);
+                if let Err(SyncError::Link(LinkError::Refused(why @ Refusal::Storage(_)))) = done {
+                    self.broken.retain(|b| b.id != id);
+                    self.broken.push(Broken {
+                        id,
+                        pc,
+                        commit: info.commit,
+                        at: Instant::now(),
+                        why,
+                    });
+                }
+                let (commit, stored) = done?;
                 if Some(stored) != pc {
+                    self.state.set(&id, game)?;
                     return Ok(Outcome::Failed("the console stored other data".into()));
                 }
                 self.install_mirror(&id, &copy)?;
@@ -359,7 +464,7 @@ impl Engine {
                 Outcome::Moved { to: Side::Switch }
             }
             Decision::Copy { from: Side::Switch } => {
-                if (self.emulator_open)() {
+                if open(self) {
                     return Ok(EMULATOR_OPEN);
                 }
                 let keep = match choice {
@@ -368,6 +473,7 @@ impl Engine {
                 };
                 let from = self.mirror(&id);
                 if let Some(wait) = self.install_on_pc(link, &from, pc, keep)? {
+                    self.listings.forget(&link.pc_folder);
                     return Ok(Outcome::Waiting(wait));
                 }
                 game.switch = self.state.get(&id).switch;
@@ -388,15 +494,25 @@ impl Engine {
     fn refresh_mirror(
         &mut self,
         client: &mut Client,
-        info: &SaveInfo,
+        id: &SaveId,
+        now: u64,
     ) -> Result<Option<Fingerprint>, SyncError> {
-        let id = &info.id;
-        let copy = folder_listing(&self.mirror(id))?.fingerprint();
+        let copy = self.listings.get(&self.mirror(id))?.fingerprint();
         if let Some((commit, known)) = self.state.get(id).switch
-            && commit == info.commit
+            && commit == now
             && copy == Some(known)
         {
             return Ok(copy);
+        }
+        // The number also changes when the save does not.
+        if let Some(copy) = copy
+            && let (commit, Some(stands)) = client.stands(id)?
+            && stands == copy
+        {
+            let mut game = self.state.get(id);
+            game.switch = Some((commit, copy));
+            self.state.set(id, game)?;
+            return Ok(Some(copy));
         }
         let incoming = self.empty_folder("incoming")?;
         let (commit, current) = client.download(id, &incoming)?;
@@ -450,7 +566,7 @@ impl Engine {
             };
             if now != pc {
                 wait = Some(Wait::Changed);
-            } else if (self.emulator_open)() {
+            } else if (self.emulator_open)(&link.pc_folder) {
                 wait = Some(Wait::EmulatorOpen);
             }
             match wait {
@@ -507,7 +623,10 @@ impl Engine {
 
 fn told(outcome: &Outcome) -> Told {
     match outcome {
-        Outcome::Nothing | Outcome::OtherUser | Outcome::Waiting(Wait::Changed) => Told::Unknown,
+        Outcome::Nothing
+        | Outcome::OtherUser
+        | Outcome::TurnedOff
+        | Outcome::Waiting(Wait::Changed) => Told::Unknown,
         Outcome::InSync => Told::InSync,
         Outcome::Moved { to: Side::Switch } => Told::Received,
         Outcome::Moved { to: Side::Pc } => Told::Sent,

@@ -14,7 +14,7 @@ use std::{
 };
 
 use savebridge_link::{
-    Agent, Identity, Key, SaveId,
+    Agent, Identity, Key, SaveId, SaveInfo,
     fake::{self, FakeSwitch, Served},
 };
 use savebridge_sync::{Client, SyncError, random};
@@ -92,7 +92,7 @@ pub struct Console {
     pub key: Key,
 }
 
-/// A paired console without saves that shares both games.
+/// A paired console without saves.
 pub fn console() -> Console {
     let pc = Identity::generate(random).unwrap();
     let own = Identity::generate(random).unwrap();
@@ -103,7 +103,7 @@ pub fn console() -> Console {
         own,
         "Switch".into(),
         Some(*pc.public()),
-        vec![GAME.title, OTHER.title],
+        Vec::new(),
         random,
     );
     Console {
@@ -115,6 +115,11 @@ pub fn console() -> Console {
 }
 
 impl Console {
+    /// What the console has of both games.
+    pub fn saves(&self) -> Vec<SaveInfo> {
+        self.connect().saves(&[GAME, OTHER]).unwrap().saves
+    }
+
     pub fn connect(&self) -> Client {
         Client::connect(self.served.addr, &self.pc, &self.key, "PC").unwrap()
     }

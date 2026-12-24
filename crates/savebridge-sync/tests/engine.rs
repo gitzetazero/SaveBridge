@@ -2,7 +2,7 @@ mod common;
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -13,13 +13,7 @@ use common::*;
 use savebridge_core::history::{Version, VersionKind};
 use savebridge_link::{Refusal, SaveId, Told, fake::ReplaceFault};
 use savebridge_sync::{
-    Choice, Engine, GAMES, Game, Link, Outcome, Restored, Side, SyncError, Wait,
-};
-
-static SECOND: Game = Game {
-    name: "Second",
-    switch_title: OTHER.title,
-    emulator_title: 0x0400_0000_0000_2000,
+    Choice, EmulatorOpen, Engine, Link, Outcome, Restored, Side, SyncError, Wait,
 };
 
 struct Setup {
@@ -49,24 +43,36 @@ impl Setup {
         self.engine_with("emulator/pc", GAME.user)
     }
 
-    fn engine_with(&self, folder: &str, user: [u8; 16]) -> Engine {
-        let first = SaveId { user, ..GAME };
-        let link = |game, id: SaveId, folder| Link {
-            game,
-            user: id.user,
+    fn engine_if(&self, open: EmulatorOpen) -> Engine {
+        Engine::new(
+            self.t.0.join("data"),
+            self.links("emulator/pc", GAME.user),
+            open,
+        )
+        .unwrap()
+    }
+
+    fn links(&self, folder: &str, user: [u8; 16]) -> Vec<Link> {
+        let link = |title, user, folder| Link {
+            title,
+            user,
             pc_folder: self.t.0.join(folder),
         };
+        vec![
+            link(GAME.title, user, folder),
+            link(OTHER.title, OTHER.user, "second/pc"),
+        ]
+    }
+
+    fn engine_with(&self, folder: &str, user: [u8; 16]) -> Engine {
         let left = self.closed_for.clone();
-        let closed = move || {
+        let closed = move |_: &Path| {
             left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_err()
         };
         Engine::new(
             self.t.0.join("data"),
-            vec![
-                link(&GAMES[0], first, folder),
-                link(&SECOND, OTHER, "second/pc"),
-            ],
+            self.links(folder, user),
             Box::new(closed),
         )
         .unwrap()
@@ -135,13 +141,10 @@ fn pc_progress_reaches_the_switch() {
     assert_eq!(s.versions(Side::Switch, VersionKind::Previous), [b"0"]);
 
     // Doing it again reads and writes nothing.
-    let (reads, saves) = (
-        s.console.switch.reads(),
-        s.console.connect().saves().unwrap(),
-    );
+    let (reads, saves) = (s.console.switch.reads(), s.console.saves());
     assert_eq!(s.sync(), Outcome::InSync);
     assert_eq!(s.console.switch.reads(), reads);
-    assert_eq!(s.console.connect().saves().unwrap(), saves);
+    assert_eq!(s.console.saves(), saves);
 }
 
 #[test]
@@ -351,13 +354,13 @@ fn progress_saved_while_installing_is_kept() {
     let s = setup().shared();
     s.play_switch(b"1");
     let link = Link {
-        game: &GAMES[0],
+        title: GAME.title,
         user: GAME.user,
         pc_folder: s.pc(),
     };
     // The second check is the last one before the install begins.
     let (pc, checks) = (s.pc(), AtomicUsize::new(0));
-    let closed = move || {
+    let closed = move |_: &Path| {
         if checks.fetch_add(1, Ordering::Relaxed) == 1 {
             write_tree(&pc, &[("save", b"played")]);
         }
@@ -393,16 +396,21 @@ fn recovery_waits_for_the_emulator_and_reports_what_it_kept() {
     fs::write(folder.join(format!("{id}.json")), journal.to_string()).unwrap();
 
     s.closed_for.store(0, Ordering::Relaxed);
-    let report = s.engine().sync(&mut s.console.connect());
+    let mut engine = s.engine();
+    let report = engine.sync(&mut s.console.connect());
     assert_eq!(report.outcomes[0].1, Outcome::Waiting(Wait::EmulatorOpen));
-    assert!(report.set_aside.is_empty());
+    assert!(engine.take_set_aside().is_empty());
+    drop(engine);
     s.assert_saves(b"played", b"0");
 
     s.closed_for.store(usize::MAX, Ordering::Relaxed);
-    let report = s.engine().sync(&mut s.console.connect());
+    let mut engine = s.engine();
+    let report = engine.sync(&mut s.console.connect());
     assert_eq!(report.outcomes[0].1, Outcome::InSync);
-    assert_eq!(report.set_aside.len(), 1);
-    assert_eq!(read_tree(&report.set_aside[0])["save"], b"played");
+    let aside = engine.take_set_aside();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(read_tree(&aside[0])["save"], b"played");
+    drop(engine);
     s.assert_saves(b"0", b"0");
 }
 
@@ -503,7 +511,7 @@ fn lost_connection_is_reported() {
     let mut client = s.console.connect_through(&cutter).unwrap();
     let report = s.engine().sync(&mut client);
     assert_eq!(report.outcomes, [(GAME, MOVED_TO_PC)]);
-    assert!(matches!(report.error, Some(SyncError::Link(_))));
+    assert!(report.error.is_some());
     s.assert_saves(b"1", b"1");
     assert!(!s.t.0.join("second/pc").exists());
 }
@@ -553,7 +561,7 @@ fn missing_drive_creates_nothing() {
 fn only_one_engine_at_a_time() {
     let s = setup();
     let first = s.engine();
-    let second = Engine::new(s.t.0.join("data"), Vec::new(), Box::new(|| false));
+    let second = Engine::new(s.t.0.join("data"), Vec::new(), Box::new(|_| false));
     assert!(matches!(second, Err(SyncError::State(_))));
     drop(first);
     s.engine();
@@ -747,4 +755,172 @@ fn the_console_follows_a_copy() {
     let seen = s.console.switch.progress();
     assert_eq!(seen.last(), Some(&(200_000, 200_000)));
     assert!(seen.len() > 2 && seen.is_sorted(), "{seen:?}");
+}
+
+#[test]
+fn each_save_waits_only_for_its_emulator() {
+    let s = setup();
+    s.play_switch(b"1");
+    s.console.switch.add_save(OTHER, &[("save", b"2")]);
+    let open = Box::new(|folder: &Path| !folder.ends_with("second/pc"));
+    let report = s.engine_if(open).sync(&mut s.console.connect());
+    let wait = Outcome::Waiting(Wait::EmulatorOpen);
+    assert_eq!(report.outcomes, [(GAME, wait), (OTHER, MOVED_TO_PC)]);
+    assert!(!s.pc().exists());
+}
+
+#[test]
+fn a_game_turned_off_on_the_console_says_so() {
+    let s = setup().shared();
+    s.console.served.agent().set_disabled(vec![GAME.title]);
+    s.play_pc(b"1");
+    let report = s.sync_both();
+    assert_eq!(report[0], (GAME, Outcome::TurnedOff));
+    s.assert_saves(b"1", b"0");
+    s.console.served.agent().set_disabled(Vec::new());
+    assert_eq!(s.sync(), MOVED_TO_SWITCH);
+}
+
+#[test]
+fn an_unchanged_save_is_not_sent_again() {
+    let s = setup().shared();
+    s.console.switch.restart();
+    let reads = s.console.switch.reads();
+    assert_eq!(s.sync(), Outcome::InSync);
+    assert_eq!(s.console.switch.reads(), reads);
+    s.play_switch(b"1");
+    assert_eq!(s.sync(), MOVED_TO_PC);
+}
+
+#[test]
+fn a_lost_answer_does_not_ask() {
+    let s = setup().shared();
+    s.play_pc(b"1");
+    s.console.switch.fail_replace(ReplaceFault::AfterCommit);
+    assert!(matches!(s.sync(), Outcome::Failed(_)));
+    // The game went on from the save that did arrive.
+    s.play_switch(b"2");
+    assert_eq!(s.sync(), MOVED_TO_PC);
+    s.assert_saves(b"2", b"2");
+}
+
+/// Every try writes the whole save on the console.
+#[test]
+fn a_write_that_fails_is_not_repeated_without_end() {
+    let s = setup().shared();
+    let mut engine = s.engine();
+    let mut sync = || engine.sync(&mut s.console.connect()).outcomes.remove(0).1;
+    s.play_pc(b"1");
+    s.console.switch.fail_replace(ReplaceFault::BeforeCommit);
+    let failed = sync();
+    assert!(matches!(failed, Outcome::Failed(_)));
+    // It would work now, but nothing says so.
+    assert_eq!(sync(), failed);
+    s.assert_saves(b"1", b"0");
+    // Something else is worth another try.
+    s.play_pc(b"2");
+    assert_eq!(sync(), Outcome::Moved { to: Side::Switch });
+    s.play_pc(b"3");
+    s.console.switch.fail_replace(ReplaceFault::BeforeCommit);
+    assert!(matches!(sync(), Outcome::Failed(_)));
+    engine.try_again();
+    let end = engine.sync(&mut s.console.connect()).outcomes.remove(0).1;
+    assert_eq!(end, Outcome::Moved { to: Side::Switch });
+}
+
+#[test]
+fn a_save_that_did_not_arrive_is_not_taken_as_shared() {
+    for fault in [ReplaceFault::BeforeCommit, ReplaceFault::BeforeNoting] {
+        let s = setup().shared();
+        s.play_pc(b"1");
+        s.console.switch.fail_replace(fault);
+        assert!(matches!(s.sync(), Outcome::Failed(_)));
+        s.play_switch(b"2");
+        assert!(matches!(s.sync(), Outcome::Ask { .. }), "{fault:?}");
+        s.assert_saves(b"1", b"2");
+    }
+}
+
+/// Otherwise the console's save would undo what the user just did.
+#[test]
+fn a_restore_after_a_lost_answer_still_asks() {
+    let s = setup().shared();
+    s.play_pc(b"1");
+    s.sync();
+    s.play_pc(b"0");
+    s.sync();
+    s.play_pc(b"1");
+    s.console.switch.fail_replace(ReplaceFault::AfterCommit);
+    assert!(matches!(s.sync(), Outcome::Failed(_)));
+    s.play_pc(b"3");
+    s.play_switch(b"2");
+    let version = find(&s, b"1");
+    assert_eq!(s.engine().restore(&GAME, &version).unwrap(), Restored::Done);
+    assert!(matches!(s.sync(), Outcome::Ask { .. }));
+    s.assert_saves(b"1", b"2");
+}
+
+#[test]
+fn a_problem_of_this_pc_is_not_the_connection() {
+    let s = setup().shared();
+    let mut engine = s.engine();
+    let folder = s.t.0.join("data/transactions");
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, b"").unwrap();
+    let report = engine.sync(&mut s.console.connect());
+    assert!(report.error.is_none(), "{report:?}");
+    let failed = |o: &(SaveId, Outcome)| matches!(o.1, Outcome::Failed(_));
+    assert!(report.outcomes.len() == 2 && report.outcomes.iter().all(failed));
+}
+
+/// The same engine, as when the program stays open.
+#[test]
+fn a_changed_file_is_seen_although_it_was_read_before() {
+    let s = setup();
+    write_tree(&s.pc(), &[("save", b"0")]);
+    s.console.switch.add_save(GAME, &[("save", b"0")]);
+    let file = fs::File::options()
+        .write(true)
+        .open(s.pc().join("save"))
+        .unwrap();
+    let date = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    file.set_modified(date).unwrap();
+    drop(file);
+    let mut engine = s.engine();
+    let mut sync = || engine.sync(&mut s.console.connect()).outcomes[0].1.clone();
+    assert_eq!((sync(), sync()), (Outcome::InSync, Outcome::InSync));
+    // The same size, and other content.
+    s.play_pc(b"1");
+    assert_eq!(sync(), MOVED_TO_SWITCH);
+    s.assert_saves(b"1", b"1");
+    s.play_switch(b"2");
+    assert_eq!((sync(), sync()), (MOVED_TO_PC, Outcome::InSync));
+}
+
+#[test]
+fn many_games_go_in_one_connection() {
+    let s = setup();
+    let id = |n: u64| SaveId {
+        title: 0x0100_0000_0001_0000 + (n << 16),
+        user: [n as u8; 16],
+    };
+    let mut links = Vec::new();
+    for n in 0..60 {
+        s.console.switch.add_save(id(n), &[("save", &[n as u8])]);
+        links.push(Link {
+            title: id(n).title,
+            user: id(n).user,
+            pc_folder: s.t.0.join(format!("emulator/{n}")),
+        });
+    }
+    let mut engine = Engine::new(s.t.0.join("data"), links, Box::new(|_| false)).unwrap();
+    engine.set_stuck(vec![GAME]);
+    engine.prepare();
+    let report = engine.sync(&mut s.console.connect());
+    assert!(report.error.is_none());
+    assert_eq!(report.outcomes.len(), 60);
+    assert!(report.outcomes.iter().all(|o| o.1 == MOVED_TO_PC));
+    assert_eq!(s.console.switch.active().len(), 61);
+    assert_eq!(s.console.switch.told(&GAME), Some(Told::Failed));
+    assert_eq!(s.console.switch.told(&id(59)), Some(Told::Sent));
 }

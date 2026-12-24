@@ -1,17 +1,18 @@
 //! The functions written in C, made safe to call.
 
-use alloc::{ffi::CString, string::String, vec, vec::Vec};
+use alloc::{ffi::CString, string::String, vec::Vec};
 use core::{
     alloc::{GlobalAlloc, Layout},
     cell::UnsafeCell,
     ffi::{CStr, c_char, c_int, c_void},
+    ptr::null,
+    slice,
 };
 
-use savebridge_console::{Board, Entry, GAMES, Platform, Root};
-use savebridge_link::{Io, LinkError, SaveId, SaveInfo};
+use savebridge_console::{Board, Entry, Platform, Root, Salts};
+use savebridge_link::{Io, LinkError, SaveId, SaveInfo, User};
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
 pub struct RawSave {
     title: u64,
     user: [u8; 16],
@@ -32,6 +33,9 @@ pub struct RawMoment {
 }
 
 type Each = unsafe extern "C" fn(*mut c_void, *const c_char, bool, u64);
+type EachSave = unsafe extern "C" fn(*mut c_void, *const RawSave);
+type EachUser = unsafe extern "C" fn(*mut c_void, *const u8, *const c_char);
+type GotGame = unsafe extern "C" fn(*mut c_void, *const c_char, *const u8, usize);
 
 unsafe extern "C" {
     fn sbc_now_ms() -> u64;
@@ -44,13 +48,9 @@ unsafe extern "C" {
     fn sbc_free(p: *mut c_void);
     fn sbc_lock();
     fn sbc_unlock();
-    fn sbc_saves(
-        titles: *const u64,
-        count: u32,
-        out: *mut RawSave,
-        max: u32,
-        found: *mut u32,
-    ) -> u32;
+    fn sbc_saves(titles: *const u64, count: u32, each: EachSave, context: *mut c_void) -> u32;
+    fn sbc_users(each: EachUser, context: *mut c_void) -> u32;
+    fn sbc_game(title: u64, got: GotGame, context: *mut c_void) -> u32;
     fn sbc_open_title(out: *mut u64) -> u32;
     fn sbc_mount(title: u64, user: *const u8, write: bool) -> u32;
     fn sbc_unmount();
@@ -168,32 +168,52 @@ pub fn open_title() -> Result<Option<u64>, u32> {
     Ok((title != 0).then_some(title))
 }
 
-pub fn saves() -> Result<Vec<SaveInfo>, u32> {
-    const MAX: usize = 64;
-    let titles: Vec<u64> = GAMES.iter().map(|g| g.0).collect();
-    let mut raw = vec![RawSave::default(); MAX];
-    let mut found = 0;
-    // SAFETY: the lengths are those of the arrays.
-    check(unsafe {
-        sbc_saves(
-            titles.as_ptr(),
-            titles.len() as u32,
-            raw.as_mut_ptr(),
-            MAX as u32,
-            &mut found,
-        )
-    })?;
-    raw.truncate(found as usize);
-    let info = |s: RawSave| SaveInfo {
-        id: SaveId {
-            title: s.title,
-            user: s.user,
-        },
-        commit: s.commit,
-        capacity: s.capacity,
-        journal: s.journal,
+/// The saves of these games, or all of them.
+pub fn saves(titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, u32> {
+    unsafe extern "C" fn each(out: *mut c_void, save: *const RawSave) {
+        // SAFETY: `out` is the list below, and `save` is good during the call.
+        let (out, s) = unsafe { (&mut *out.cast::<Vec<SaveInfo>>(), &*save) };
+        out.push(SaveInfo {
+            id: SaveId {
+                title: s.title,
+                user: s.user,
+            },
+            commit: s.commit,
+            capacity: s.capacity,
+            journal: s.journal,
+            received: None,
+        });
+    }
+    let mut out: Vec<SaveInfo> = Vec::new();
+    // Nothing means all of them only when it is a null pointer.
+    let (from, count) = match titles {
+        Some([]) => return Ok(out),
+        Some(titles) => (titles.as_ptr(), titles.len() as u32),
+        None => (null(), 0),
     };
-    Ok(raw.into_iter().map(info).collect())
+    // SAFETY: `count` is the length of the array, and `each` is only called
+    // before this returns.
+    check(unsafe { sbc_saves(from, count, each, (&raw mut out).cast()) })?;
+    Ok(out)
+}
+
+/// Name and picture (JPEG) of a game. Both are empty if it was deleted.
+pub fn game(title: u64) -> Result<(String, Vec<u8>), u32> {
+    unsafe extern "C" fn got(out: *mut c_void, name: *const c_char, icon: *const u8, len: usize) {
+        // SAFETY: `out` is the pair below, `name` is null or ends in zero, and
+        // `icon` is null or has `len` bytes.
+        unsafe {
+            let out = &mut *out.cast::<(String, Vec<u8>)>();
+            out.0 = text(name).unwrap_or_default();
+            if !icon.is_null() {
+                out.1 = slice::from_raw_parts(icon, len).to_vec();
+            }
+        }
+    }
+    let mut out = (String::new(), Vec::new());
+    // SAFETY: `got` is only called before this returns.
+    check(unsafe { sbc_game(title, got, (&raw mut out).cast()) })?;
+    Ok(out)
 }
 
 fn check(code: u32) -> Result<(), u32> {
@@ -217,10 +237,7 @@ fn raw(root: Root) -> c_int {
 /// The real console.
 pub struct Sys {
     board: &'static Shared<Board>,
-    /// Added to the commit numbers. It changes when this program starts and
-    /// when a game closes, so the PC then reads the save again even if a game
-    /// saved without changing that number.
-    salt: u64,
+    salts: Salts,
     pub open: Option<u64>,
 }
 
@@ -228,7 +245,7 @@ impl Sys {
     pub fn new(board: &'static Shared<Board>) -> Sys {
         Sys {
             board,
-            salt: new_salt(),
+            salts: Salts::new(new_salt()),
             open: None,
         }
     }
@@ -237,8 +254,8 @@ impl Sys {
     pub fn watch(&mut self) -> Option<u64> {
         // Without an answer nothing is known, so nothing changes.
         if let Ok(open) = open_title() {
-            if self.open.is_some() && self.open != open {
-                self.salt = new_salt();
+            if let Some(closed) = self.open.filter(|_| self.open != open) {
+                self.salts.renew(closed, new_salt());
             }
             self.open = open;
         }
@@ -262,13 +279,33 @@ impl Platform for Sys {
         unsafe { sbc_time() }
     }
 
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, u32> {
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, u32> {
         self.watch();
-        let mut all = saves()?;
+        let mut all = saves(titles)?;
         for s in &mut all {
-            s.commit = s.commit.wrapping_add(self.salt);
+            s.commit = self.salts.mix(s.id.title, s.commit);
         }
         Ok(all)
+    }
+
+    fn users(&mut self) -> Result<Vec<User>, u32> {
+        unsafe extern "C" fn each(out: *mut c_void, id: *const u8, name: *const c_char) {
+            // SAFETY: `out` is the list below, `id` has 16 bytes and `name`
+            // ends in zero.
+            unsafe {
+                let id = *id.cast::<[u8; 16]>();
+                let name = text(name).unwrap_or_default();
+                (*out.cast::<Vec<User>>()).push(User { id, name });
+            }
+        }
+        let mut out: Vec<User> = Vec::new();
+        // SAFETY: `each` is only called before this returns.
+        check(unsafe { sbc_users(each, (&raw mut out).cast()) })?;
+        Ok(out)
+    }
+
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), u32> {
+        game(title)
     }
 
     fn open_title(&mut self) -> Result<Option<u64>, u32> {

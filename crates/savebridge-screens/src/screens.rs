@@ -752,8 +752,8 @@ impl Build<'_> {
                 .into(),
                 second: l
                     .pick(
-                        "Su partida será la misma en esta consola y en el PC.",
-                        "Its save will be the same on this console and on the PC.",
+                        "Se eligen en SaveBridge, en el PC.",
+                        "They are chosen in SaveBridge, on the PC.",
                     )
                     .into(),
                 tone: Tone::Plain,
@@ -1109,22 +1109,14 @@ impl Build<'_> {
         let off: Vec<usize> = off.map(|(i, _)| i).collect();
         let (x, w) = (160, 960);
         if off.is_empty() {
-            let (first, second) = match m.games.is_empty() {
-                true => (
-                    l.pick("No hay juegos para añadir", "There are no games to add"),
-                    l.pick(
-                        "Aquí salen los juegos compatibles que ya tienen una partida en esta consola. Si falta uno, ábrelo una vez y vuelve.",
-                        "Supported games that already have a save on this console appear here. If one is missing, open it once and come back.",
-                    ),
-                ),
-                false => (
-                    l.pick("Ya has añadido todos los juegos", "All your games are already added"),
-                    l.pick(
-                        "Si falta uno compatible, ábrelo una vez para crear su partida y vuelve aquí.",
-                        "If a supported one is missing, open it once to create its save and come back here.",
-                    ),
-                ),
-            };
+            let first = l.pick(
+                "Los juegos se activan en el PC",
+                "Games are turned on from the PC",
+            );
+            let second = l.pick(
+                "Abre SaveBridge en el PC y elige «Añadir juegos». Allí salen todos los que tienen una partida en esta consola.",
+                "Open SaveBridge on the PC and choose “Add games”. All the ones with a save on this console appear there.",
+            );
             self.shape(Shape::Mark, 580, 190, 120, c.line);
             self.text(Side::Middle, 640, 336, w, 26, c.text, first);
             let lines = self.fonts.wrap(20, second, 680, 3);
@@ -1142,8 +1134,8 @@ impl Build<'_> {
             return;
         }
         let text = l.pick(
-            "Elige un juego para tener la misma partida aquí y en el PC.",
-            "Choose a game to have the same save here and on the PC.",
+            "Desactivados en esta consola. Elige uno para volver a mantenerlo al día.",
+            "Turned off on this console. Choose one to keep it up to date again.",
         );
         self.text(Side::Left, x, 108, w, 20, c.soft, text);
         let (page, pages) = (self.row / PAGE, off.len().div_ceil(PAGE));

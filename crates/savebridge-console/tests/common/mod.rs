@@ -16,7 +16,7 @@ use std::{
 };
 
 use savebridge_console::{Board, Config, Entry, Loaded, Platform, Root, Store};
-use savebridge_link::{Agent, Identity, SaveId, SaveInfo};
+use savebridge_link::{Agent, Identity, SaveId, SaveInfo, User};
 use savebridge_sync::random;
 
 pub const GAME: SaveId = SaveId {
@@ -34,6 +34,7 @@ pub struct Inner {
     pub now_ms: u64,
     pub card: Tree,
     pub saves: BTreeMap<SaveId, (Tree, u64)>,
+    pub users: Vec<User>,
     mounted: Option<(SaveId, bool, Tree)>,
     pub open: Option<u64>,
     pub commits: u64,
@@ -42,6 +43,8 @@ pub struct Inner {
     pub cut_at: Option<usize>,
     /// Bytes that the card still takes.
     pub room: Option<usize>,
+    /// Bytes that a save still takes before its commit.
+    pub journal: Option<usize>,
     /// The game starts when this operation comes.
     pub play_at: Option<usize>,
     pub boards: Vec<Board>,
@@ -99,6 +102,10 @@ impl Sim {
     }
 
     pub fn set_save(&self, files: &[(&str, &[u8])]) {
+        self.set_save_of(GAME, files);
+    }
+
+    pub fn set_save_of(&self, id: SaveId, files: &[(&str, &[u8])]) {
         let mut tree = Tree::new();
         for (p, d) in files {
             for (at, _) in p.match_indices('/') {
@@ -109,7 +116,7 @@ impl Sim {
         let mut i = self.inner();
         i.commits += 1;
         let commit = i.commits;
-        i.saves.insert(GAME, (tree, commit));
+        i.saves.insert(id, (tree, commit));
     }
 
     pub fn save(&self) -> Tree {
@@ -134,7 +141,18 @@ impl Platform for Sim {
         1_700_000_000
     }
 
-    fn saves(&mut self) -> Result<Vec<SaveInfo>, u32> {
+    fn users(&mut self) -> Result<Vec<User>, u32> {
+        let mut i = self.inner();
+        i.step()?;
+        Ok(i.users.clone())
+    }
+
+    fn game(&mut self, title: u64) -> Result<(String, Vec<u8>), u32> {
+        self.inner().step()?;
+        Ok((format!("Game {title:x}"), vec![1, 2, 3]))
+    }
+
+    fn saves(&mut self, titles: Option<&[u64]>) -> Result<Vec<SaveInfo>, u32> {
         let mut i = self.inner();
         i.step()?;
         let info = |(id, (_, commit)): (&SaveId, &(Tree, u64))| SaveInfo {
@@ -142,8 +160,10 @@ impl Platform for Sim {
             commit: *commit,
             capacity: 64 << 20,
             journal: 32 << 20,
+            received: None,
         };
-        Ok(i.saves.iter().map(info).collect())
+        let wanted = |id: &SaveId| titles.is_none_or(|t| t.contains(&id.title));
+        Ok(i.saves.iter().filter(|s| wanted(s.0)).map(info).collect())
     }
 
     fn open_title(&mut self) -> Result<Option<u64>, u32> {
@@ -224,6 +244,9 @@ impl Platform for Sim {
         let mut i = self.inner();
         if let (Root::Card, Some(room)) = (root, i.room) {
             i.room = Some(room.checked_sub(data.len()).ok_or(FULL)?);
+        }
+        if let (Root::Save, Some(room)) = (root, i.journal) {
+            i.journal = Some(room.checked_sub(data.len()).ok_or(FULL)?);
         }
         let file = i.tree(root, true)?.get_mut(path).ok_or(0x202u32)?;
         let file = file.as_mut().ok_or(0x202u32)?;
@@ -311,9 +334,9 @@ pub fn start(sim: &Sim, name: &str) -> (Running, Loaded) {
     let fresh = Identity::generate(random).unwrap();
     let (config, loaded) = Config::load(&mut p, *fresh.private()).unwrap();
     let identity = Identity::from_private(config.identity).unwrap();
-    let (peer, enabled) = (config.peer.as_ref().map(|p| p.key), config.enabled());
+    let (peer, disabled) = (config.peer.as_ref().map(|p| p.key), config.disabled.clone());
     let store = Store::new(p, config);
-    let agent = Agent::new(store, identity, name.into(), peer, enabled, random);
+    let agent = Agent::new(store, identity, name.into(), peer, disabled, random);
     let agent = Arc::new(Mutex::new(agent));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

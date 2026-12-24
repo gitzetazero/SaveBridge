@@ -16,8 +16,6 @@
 #define MODULE_ID 0x4200000000005B10UL
 #define WIDTH 1280
 #define HEIGHT 720
-#define MAX_SAVES 64
-#define MAX_TITLES 64
 
 static atomic_bool g_quit;
 static atomic_bool g_network;
@@ -96,44 +94,6 @@ static SbApp *make_app(bool spanish) {
     SbApp *app = sb_app_new(spanish, color == ColorSetId_Dark, list, (u32)count, APP_VERSION);
     plExit();
     return app;
-}
-
-static void add_game(SbApp *app, const SbcSave *save, NsApplicationControlData *data) {
-    u64 size = 0;
-    const char *name = NULL;
-    const u8 *icon = NULL;
-    size_t icon_size = 0;
-    Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, save->title, data,
-                                            sizeof(*data), &size);
-    if (R_SUCCEEDED(rc) && size > sizeof(data->nacp)) {
-        NacpLanguageEntry *entry = NULL;
-        if (R_SUCCEEDED(nsGetApplicationDesiredLanguage(&data->nacp, &entry)) && entry) {
-            entry->name[sizeof(entry->name) - 1] = 0;
-            name = entry->name;
-        }
-        icon = data->icon;
-        icon_size = size - sizeof(data->nacp);
-    }
-    sb_app_add_game(app, save->title, name, save->capacity, icon, icon_size);
-}
-
-// One tile for each game, even if several users have a save.
-static void add_games(SbApp *app) {
-    static SbcSave saves[MAX_SAVES];
-    uint64_t titles[MAX_TITLES];
-    uint32_t supported = 0, count = 0;
-    while (supported < MAX_TITLES && (titles[supported] = sb_title(supported))) supported++;
-    sbc_saves(titles, supported, saves, MAX_SAVES, &count);
-    NsApplicationControlData *data = malloc(sizeof(*data));
-    if (!data) return;
-    bool ns = R_SUCCEEDED(nsInitialize());
-    for (uint32_t i = 0; i < count; i++) {
-        bool repeated = false;
-        for (uint32_t j = 0; j < i; j++) repeated |= saves[j].title == saves[i].title;
-        if (!repeated) add_game(app, &saves[i], data);
-    }
-    if (ns) nsExit();
-    free(data);
 }
 
 static bool read_buttons(SbApp *app, PadState *pad) {
@@ -230,7 +190,6 @@ int main(void) {
     SbApp *app = make_app(spanish);
     Thread thread;
     bool working = false;
-    if (app) add_games(app);
     if (agent && app) {
         g_network = true;  // until it is known
         working = R_SUCCEEDED(threadCreate(&thread, network_thread, agent, NULL, 0x40000, 0x2C, -2));
